@@ -21,17 +21,17 @@ vi.stubGlobal("localStorage", {
 import { GraphClient, graphRetry } from "../sync/graph";
 import type { FakeDrive } from "../test/fakeGraph";
 import { LIST_GM_ID, LIST_ID, graphConfig, realDrive, realGmRecords, realListRecords } from "../test/realBooks";
-import { cellText, lastDataRow, LIVE_CHUNK_ROWS, LIVE_PARALLEL, loadLiveList, writeLiveCell, type LiveTable } from "../excel/liveList";
+import { cellText, lastDataRow, LIVE_CHUNK_ROWS, LIVE_PARALLEL, loadLiveList, writeLiveCell, type LiveRow, type LiveTable } from "../excel/liveList";
 import { readSheet } from "../excel/ooxml";
 import { packTable, unpackTable } from "../store/listCache";
 import { CACHE_STALE_TEXT, loadListCache, mergeTables, openList, type CacheSlot, type ListView } from "./listLoad";
 import { BLANK, activeColumns, applyFilters, clearColumn, columnValues, countText, filterableColumns, setText, toggleValue, type ListFilters } from "./listFilter";
 import { dayStaffOn, getState, liveListClient, settled } from "../store/session";
-import { KEY_COLS, MODE_LABEL, shortLine, summarizeByDate, toggleDate, toggleEditing, toggleRow, visibleColumns, type DateFocus, type DateGroup } from "./listLayout";
+import { KEY_COLS, MODE_LABEL, READ_ONLY, ROW_PAGE, dotDate, shortLine, summarizeByDate, toggleEditing, toggleRow, visibleColumns, type ListFocus } from "./listLayout";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { matchRecord } from "../excel/liveList";
-import { DateSummaryCard, applyRowAction, deleteConfirmText, moveDateGroup, moveDateConfirmText, type CellEdit } from "./ListScreen";
+import { ListSheet, applyRowAction, deleteConfirmText, moveDateGroup, moveDateConfirmText, type CellEdit } from "./ListScreen";
 import { applyListCellEdits } from "../store/session";
 import { recordPatch, writeLiveCell as writeCell } from "../excel/liveList";
 
@@ -40,6 +40,7 @@ let drive: FakeDrive;
 const client = () => new GraphClient({ getToken: async () => drive.validToken, fetchImpl: drive.fetch, sleep: async () => undefined });
 const writes = () => drive.log.filter((e) => e.method !== "GET");
 const slot: CacheSlot = { book: "list", fileId: LIST_ID, sheetName: SITE };
+const textOf = (row: { cells: { col: string; value: unknown }[] }, col: string) => cellText(row.cells.find((c) => c.col === col) as never);
 
 async function fresh(): Promise<LiveTable> {
   const res = await loadLiveList(client(), graphConfig(), SITE, realListRecords());
@@ -307,42 +308,49 @@ describe("리스트 휴대폰 카드 보기 · 주요 열 / 모든 열", () => {
   });
 });
 
-describe("리스트 검사 날짜 요약 · 누르면 펼침, 「수정」 전에는 읽기만", () => {
-  const SITE_PA = "지성 마전 PA";
+const SITE_PA = "지성 마전 PA";
+type SheetProps = { rows: LiveRow[]; table: LiveTable; focus?: ListFocus; day?: string; limit?: number; cols?: { col: string; title: string }[]; edit?: CellEdit | null };
+function renderSheet({ rows, table, focus = READ_ONLY, day = "", limit = rows.length, cols = visibleColumns(table.header, "key"), edit = null }: SheetProps): string {
+  return renderToStaticMarkup(
+    createElement(ListSheet, {
+      rows,
+      limit,
+      focus,
+      day,
+      cols,
+      busy: false,
+      edit,
+      recordOf: (row) => matchRecord(getState().records, table, row),
+      staffOf: dayStaffOn,
+      onEditing: () => undefined,
+      onRow: () => undefined,
+      onDay: () => undefined,
+      onMore: () => undefined,
+      onCell: () => undefined,
+      onEditText: () => undefined,
+      onSave: () => undefined,
+      onCancelEdit: () => undefined,
+      onMove: () => undefined,
+      onAction: () => undefined,
+      onMoveDate: () => undefined,
+      onStaff: () => undefined,
+    }),
+  );
+}
+const EDITING: ListFocus = { editing: true, row: null };
+const cellButtons = (html: string) => [...html.matchAll(/<button[^>]*class="xg-cb"[^>]*>/g)].map((m) => m[0]);
+const bodyRows = (html: string) => [...html.matchAll(/<tr><th scope="row" class="xg-rn[^"]*">(?:<button[^>]*>)?(\d+)/g)].map((m) => Number(m[1]));
+const headers = (html: string) => [...html.matchAll(/<th scope="col" class="xg-h c-([A-Z])">([^<]*)<\/th>/g)].map((m) => [m[1], m[2]]);
+const shownCell = (html: string, row: number, col: string) => new RegExp(`<tr><th scope="row" class="xg-rn[^"]*">(?:<button[^>]*>)?${row}(?:</button>)?</th>(?:<td[^>]*>.*?</td>)*?<td class="c-${col}[^"]*">(?:<button[^>]*>)?([^<]*)`).exec(html)?.[1];
+
+describe("리스트 시트 보기 · 날짜로 묶지 않고 시트 행 순서 그대로, 「수정」 전에는 읽기만", () => {
   async function maJeon(): Promise<LiveTable> {
     const res = await loadLiveList(client(), graphConfig(), SITE_PA, [...realListRecords(), ...realGmRecords()]);
     if (!res.ok) throw new Error(res.message);
     return res.table;
   }
-  function render(group: DateGroup, focus: DateFocus, cols: { col: string; title: string }[], table: LiveTable, edit: CellEdit | null = null): string {
-    return renderToStaticMarkup(
-      createElement(DateSummaryCard, {
-        group,
-        focus,
-        cols,
-        busy: false,
-        edit,
-        recordOf: (row) => matchRecord(getState().records, table, row),
-        staffOf: dayStaffOn,
-        onDate: () => undefined,
-        onEditing: () => undefined,
-        onRow: () => undefined,
-        onCell: () => undefined,
-        onEditText: () => undefined,
-        onSave: () => undefined,
-        onCancelEdit: () => undefined,
-        onMove: () => undefined,
-        onAction: () => undefined,
-        onMoveDate: () => undefined,
-        onStaff: () => undefined,
-      }),
-    );
-  }
-  const cellButtons = (html: string) => [...html.matchAll(/<button[^>]*class="xg-cb"[^>]*>/g)].map((m) => m[0]);
-  const bodyRows = (html: string) => [...html.matchAll(/<tr><th scope="row" class="xg-rn[^"]*">(?:<button[^>]*>)?(\d+)/g)].map((m) => Number(m[1]));
-  const headers = (html: string) => [...html.matchAll(/<th scope="col" class="xg-h c-([A-Z])">([^<]*)<\/th>/g)].map((m) => [m[1], m[2]]);
 
-  it("날짜마다 요약 하나: 행 수·합격/불합격 수·라인별 포인트 범위. 최근 날짜가 먼저, 날짜 없는 행은 맨 뒤", async () => {
+  it("summarizeByDate(그날 한꺼번에·날짜 옮기기 도우미): 행 수·합격/불합격 수·라인별 포인트 범위, 최근 날짜가 먼저, 날짜 없는 행은 맨 뒤", async () => {
     const table = await maJeon();
     const groups = summarizeByDate(table.rows);
     expect(groups.flatMap((g) => g.rows).length).toBe(table.rows.length);
@@ -379,86 +387,105 @@ describe("리스트 검사 날짜 요약 · 누르면 펼침, 「수정」 전�
     expect(lines.map((l) => l.short)).toEqual(lines.map((l) => l.line));
   });
 
-  it("한 번에 한 날짜만 펼친다. 다른 날짜를 누르면 앞 날짜는 접히고 「수정」도 풀린다, 같은 날짜를 다시 누르면 접힘", () => {
-    let focus: DateFocus = null;
-    focus = toggleDate(focus, "2026-06-18");
-    expect(focus).toEqual({ date: "2026-06-18", editing: false, row: null });
+  it("「수정」은 펼친 날짜 없이 리스트 전체에 켜고 끈다. 행 메뉴는 「수정」 중에만, 같은 행을 다시 누르면 닫힘", () => {
+    let focus: ListFocus = READ_ONLY;
+    expect(focus).toEqual({ editing: false, row: null });
     expect(toggleRow(focus, 140)).toBe(focus);
     focus = toggleRow(toggleEditing(focus), 140);
-    expect(focus).toEqual({ date: "2026-06-18", editing: true, row: 140 });
-    expect(toggleRow(focus, 140)).toEqual({ date: "2026-06-18", editing: true, row: null });
-    expect(toggleEditing(focus)).toEqual({ date: "2026-06-18", editing: false, row: null });
-    focus = toggleDate(focus, "2026-06-10");
-    expect(focus).toEqual({ date: "2026-06-10", editing: false, row: null });
-    expect(toggleDate(focus, "2026-06-10")).toBeNull();
-    expect(toggleEditing(null)).toBeNull();
+    expect(focus).toEqual({ editing: true, row: 140 });
+    expect(toggleRow(focus, 141)).toEqual({ editing: true, row: 141 });
+    expect(toggleRow(focus, 140)).toEqual({ editing: true, row: null });
+    expect(toggleEditing(focus)).toEqual({ editing: false, row: null });
   });
 
-  it("접힌 요약은 표를 그리지 않고, 펼치면 그날 44행이 엑셀 같은 표(머리글·행 번호, 시트 행 순서). 「수정」 전에는 눌리는 칸·메뉴 없음", async () => {
+  it("여러 날짜가 섞인 시트도 표 하나, 시트 행 순서 그대로(날짜로 묶거나 최근 날짜 먼저로 바꾸지 않음). 「수정」 전에는 눌리는 칸·메뉴·그날 한꺼번에 없음", async () => {
     getState().records.splice(0, getState().records.length, ...realListRecords(), ...realGmRecords());
     const table = await maJeon();
-    const group = summarizeByDate(table.rows).find((g) => g.date === "2026-06-18")!;
+    const rows = table.rows;
+    expect(summarizeByDate(rows).filter((g) => g.date).length).toBeGreaterThan(1);
+    const sheetOrder = rows.map((r) => r.row);
+    expect(sheetOrder).toEqual([...sheetOrder].sort((a, b) => a - b));
     const cols = visibleColumns(table.header, "all");
 
-    const closed = render(group, null, cols, table);
-    expect(closed).toContain("26.06.18");
-    expect(closed).toContain("44행");
-    expect(closed).toContain(`합격 ${group.pass}`);
-    expect(closed).toContain("003 · S25~S40, R25~R40");
-    expect(closed).toContain('aria-expanded="false"');
-    expect(closed).not.toContain("<table");
-    expect(closed).not.toContain(">수정</button>");
+    const html = renderSheet({ rows, table, cols });
+    expect(html.match(/<table/g)).toHaveLength(1);
+    expect(bodyRows(html)).toEqual(sheetOrder);
+    expect(bodyRows(html)[0]).toBe(rows[0].row);
+    expect(bodyRows(html).at(-1)).toBe(rows.at(-1)!.row);
+    expect(html).not.toContain("aria-expanded=\"false\"");
+    expect(html).not.toContain("ds-");
+    expect(headers(html).map(([col]) => col)).toEqual(cols.map((c) => c.col));
+    expect(html).toContain(">수정</button>");
+    expect(html).toContain("읽기 전용");
+    expect(cellButtons(html)).toEqual([]);
+    expect(html).not.toContain("xg-rnb");
+    expect(html).not.toContain("삭제");
+    expect(html).not.toContain("리페어 처리");
+    expect(html).not.toContain("그날 한꺼번에");
+    expect(html).not.toContain("더 보기");
+    const first = rows[0];
+    expect(html).toContain(`>${first.row}</th><td class="c-A num">${cellText(first.cells[0])}</td>`);
+    expect(html).toContain(">26.06.18</td>");
+    expect(html).toMatch(/<td class="c-P v-ok">합격<\/td>/);
+    for (const r of [rows[0], rows[Math.floor(rows.length / 2)], rows.at(-1)!]) expect(shownCell(html, r.row, "E")).toBe(dotDate(textOf(r, "E")));
 
-    const open = render(group, { date: group.date, editing: false, row: null }, cols, table);
-    expect(bodyRows(open)).toEqual(group.rows.map((r) => r.row));
-    expect(bodyRows(open)).toHaveLength(44);
-    expect(headers(open).map(([col]) => col)).toEqual(cols.map((c) => c.col));
-    expect(open).toContain(">수정</button>");
-    expect(open).toContain("읽기 전용");
-    expect(cellButtons(open)).toEqual([]);
-    expect(open).not.toContain("xg-rnb");
-    expect(open).not.toContain("삭제");
-    expect(open).not.toContain("리페어 처리");
-    expect(open).not.toContain("그날 한꺼번에");
-    const first = group.rows[0];
-    expect(open).toContain(`>${first.row}</th><td class="c-A num">${cellText(first.cells[0])}</td>`);
-    expect(open).toContain(">26.06.18</td>");
-    expect(open).toMatch(/<td class="c-P v-ok">합격<\/td>/);
+    const key = renderSheet({ rows, table });
+    expect(headers(key).map(([col]) => col)).toEqual(["E", "F", "G", "P", "S"]);
+    expect(headers(key)[0][1]).toBeTruthy();
 
-    const target = group.rows.find((r) => matchRecord(getState().records, table, r))!;
-    const editing = render(group, { date: group.date, editing: true, row: null }, cols, table);
+    const target = rows.find((r) => matchRecord(getState().records, table, r) && rows.some((x) => x.row === r.row - 1) && rows.some((x) => x.row === r.row + 1))!;
+    const editing = renderSheet({ rows, table, cols, focus: EDITING });
     expect(editing).toContain(">완료</button>");
-    expect(editing.match(/class="xg-rnb"/g)).toHaveLength(44);
+    expect(editing.match(/class="xg-rnb"/g)).toHaveLength(rows.length);
     expect(cellButtons(editing).some((b) => b.includes(`aria-label="${cols.find((c) => c.col === "P")!.title} P${target.row}"`))).toBe(true);
     expect(cellButtons(editing).some((b) => / Y\d+"/.test(b))).toBe(false);
     expect(editing).not.toContain('role="menu"');
+    expect(bodyRows(editing)).toEqual(sheetOrder);
 
-    const rowOpen = render(group, { date: group.date, editing: true, row: target.row }, cols, table);
+    const rowOpen = renderSheet({ rows, table, cols, focus: { editing: true, row: target.row } });
     expect(rowOpen.match(/role="menu"/g)).toHaveLength(1);
     expect(rowOpen.match(/>삭제<\/button>/g)).toHaveLength(1);
     expect(rowOpen.match(/>리페어 처리<\/button>/g)).toHaveLength(1);
-    expect(rowOpen).toContain(">위로</button>");
-    expect(rowOpen).toContain(">아래로</button>");
+    expect(rowOpen).toMatch(/<button[^>]*role="menuitem">위로<\/button>/);
+    expect(rowOpen).toMatch(/<button[^>]*role="menuitem">아래로<\/button>/);
+  });
 
-    const otherDay = summarizeByDate(table.rows).find((g) => g.date === "2026-06-10")!;
-    expect(render(otherDay, { date: group.date, editing: true, row: target.row }, cols, table)).not.toContain("<table");
+  it("더 보기는 날짜가 아니라 행 단위: 처음 ROW_PAGE 행만, 남은 행 수 표시, 순서는 그대로", async () => {
+    const table = await maJeon();
+    const rows = table.rows;
+    expect(rows.length).toBeGreaterThan(ROW_PAGE);
+    const html = renderSheet({ rows, table, limit: ROW_PAGE });
+    expect(bodyRows(html)).toEqual(rows.slice(0, ROW_PAGE).map((r) => r.row));
+    expect(html).toContain(`더 보기 (${(rows.length - ROW_PAGE).toLocaleString("ko-KR")}행 남음)`);
+    const more = renderSheet({ rows, table, limit: ROW_PAGE * 2 });
+    expect(bodyRows(more)).toEqual(rows.slice(0, ROW_PAGE * 2).map((r) => r.row));
+  });
 
-    const key = visibleColumns(table.header, "key");
-    expect(headers(render(group, { date: group.date, editing: false, row: null }, key, table)).map(([col]) => col)).toEqual(["E", "F", "G", "P", "S"]);
+  it("필터로 걸러진 행도 시트 행 순서로 한 표에, 위로/아래로는 바로 위·아래 시트 행이 보일 때만", async () => {
+    getState().records.splice(0, getState().records.length, ...realListRecords(), ...realGmRecords());
+    const table = await maJeon();
+    const pv = columnValues(table.rows, "P");
+    const shown = applyFilters(table.rows, { P: { values: [pv[0].value], text: "" } });
+    expect(shown.length).toBeLessThan(table.rows.length);
+    const html = renderSheet({ rows: shown, table, focus: EDITING });
+    expect(bodyRows(html)).toEqual(shown.map((r) => r.row));
+    const lonely = shown.find((r, i) => matchRecord(getState().records, table, r) && shown[i - 1]?.row !== r.row - 1 && shown[i + 1]?.row !== r.row + 1);
+    expect(lonely).toBeDefined();
+    const menu = renderSheet({ rows: shown, table, focus: { editing: true, row: lonely!.row } });
+    expect(menu).toMatch(/<button[^>]*disabled=""[^>]*>위로<\/button>/);
+    expect(menu).toMatch(/<button[^>]*disabled=""[^>]*>아래로<\/button>/);
   });
 
   it("「수정」 중 칸을 누르면 그 칸에 붙은 작은 편집 창(날짜 칸은 날짜 입력). 저장은 그 칸 하나만 PATCH 하고 카드도 고친다", async () => {
     getState().records.splice(0, getState().records.length, ...realListRecords(), ...realGmRecords());
     const table = await maJeon();
-    const group = summarizeByDate(table.rows).find((g) => g.date === "2026-06-18")!;
-    const cols = visibleColumns(table.header, "key");
-    const row = group.rows[3];
+    const row = summarizeByDate(table.rows).find((g) => g.date === "2026-06-18")!.rows[3];
     const e = row.cells.find((c) => c.col === "E")!;
-    const html = render(group, { date: group.date, editing: true, row: null }, cols, table, { cell: e, text: cellText(e) });
+    const html = renderSheet({ rows: table.rows, table, focus: EDITING, edit: { cell: e, text: cellText(e) } });
     expect(html.match(/class="xg-pop"/g)).toHaveLength(1);
     expect(html).toMatch(new RegExp(`<td class="c-E ed on"><button[^>]*aria-label="[^"]* E${row.row}"[^>]*>26\\.06\\.18</button><div class="xg-pop" role="dialog" aria-label="E${row.row} 고치기"><input[^>]*type="date"[^>]*value="2026-06-18"`));
     const p = row.cells.find((c) => c.col === "P")!;
-    expect(render(group, { date: group.date, editing: true, row: null }, cols, table, { cell: p, text: "불합격" })).toMatch(/<input[^>]*type="text"[^>]*value="불합격"/);
+    expect(renderSheet({ rows: table.rows, table, focus: EDITING, edit: { cell: p, text: "불합격" } })).toMatch(/<input[^>]*type="text"[^>]*value="불합격"/);
 
     const rec = matchRecord(getState().records, table, structuredClone(row))!;
     drive.log.length = 0;
@@ -482,6 +509,7 @@ describe("리스트 검사 날짜 요약 · 누르면 펼침, 「수정」 전�
     expect(asked).toEqual([deleteConfirmText(row)]);
     expect(asked[0]).toMatch(/^\S+ \(\d{2}\.\d{2}\.\d{2}\) 기록을 지울까요\? 엑셀 행 내용이 지워집니다\.$/);
     expect(JSON.stringify(getState().records.find((r) => r.id === rec.id))).toBe(before);
+    expect(writes()).toEqual([]);
 
     const ok = await applyRowAction("delete", table, row, () => true);
     await settled();
@@ -491,7 +519,6 @@ describe("리스트 검사 날짜 요약 · 누르면 펼침, 「수정」 전�
 });
 
 describe("리스트 「수정」 · 검사 날짜 바꾸기(행 하나·그날 전체)", () => {
-  const SITE_PA = "지성 마전 PA";
   const OLD = "2026-06-18";
   const NEW = "2026-06-19";
   async function maJeon(): Promise<LiveTable> {
@@ -499,40 +526,15 @@ describe("리스트 「수정」 · 검사 날짜 바꾸기(행 하나·그날 �
     if (!res.ok) throw new Error(res.message);
     return res.table;
   }
-  const textOf = (row: { cells: { col: string; value: unknown }[] }, col: string) => cellText(row.cells.find((c) => c.col === col) as never);
   function seed(): void {
     getState().records.splice(0, getState().records.length, ...realListRecords(), ...realGmRecords());
   }
-  function render(group: DateGroup, focus: DateFocus, table: LiveTable, edit: CellEdit | null = null): string {
-    return renderToStaticMarkup(
-      createElement(DateSummaryCard, {
-        group,
-        focus,
-        cols: visibleColumns(table.header, "key"),
-        busy: false,
-        edit,
-        recordOf: (row) => matchRecord(getState().records, table, row),
-        staffOf: dayStaffOn,
-        onDate: () => undefined,
-        onEditing: () => undefined,
-        onRow: () => undefined,
-        onCell: () => undefined,
-        onEditText: () => undefined,
-        onSave: () => undefined,
-        onCancelEdit: () => undefined,
-        onMove: () => undefined,
-        onAction: () => undefined,
-        onMoveDate: () => undefined,
-        onStaff: () => undefined,
-      }),
-    );
-  }
 
-  it("행 하나의 날짜(E)를 바꾸면 그 칸만 일련번호로 쓰고, 새로 읽으면 그 행은 새 날짜 묶음에, 카드 날짜도 새 날짜", async () => {
+  it("행 하나의 날짜(E)를 바꾸면 그 칸만 일련번호로 쓰고, 새로 읽어도 그 행은 같은 시트 행 자리에 새 날짜로, 카드 날짜도 새 날짜", async () => {
     seed();
     const table = await maJeon();
-    const group = summarizeByDate(table.rows).find((g) => g.date === OLD)!;
-    const row = group.rows[0];
+    const row = summarizeByDate(table.rows).find((g) => g.date === OLD)!.rows[0];
+    const at = table.rows.indexOf(row);
     const rec = matchRecord(getState().records, table, structuredClone(row))!;
     const cell = row.cells.find((c) => c.col === "E")!;
     drive.log.length = 0;
@@ -542,13 +544,19 @@ describe("리스트 「수정」 · 검사 날짜 바꾸기(행 하나·그날 �
     expect(writes()[0].path).toContain(`range(address='E${row.row}')`);
     expect(typeof (writes()[0].body as { values: unknown[][] }).values[0][0]).toBe("number");
 
-    const again = summarizeByDate((await maJeon()).rows);
-    expect(again.find((g) => g.date === OLD)!.rows).toHaveLength(43);
-    expect(again.find((g) => g.date === NEW)!.rows.some((r) => r.row === row.row)).toBe(true);
+    const after = await maJeon();
+    expect(after.rows.map((r) => r.row)).toEqual(table.rows.map((r) => r.row));
+    expect(after.rows[at].row).toBe(row.row);
+    expect(textOf(after.rows[at], "E")).toBe(NEW);
+    const html = renderSheet({ rows: after.rows, table: after });
+    expect(bodyRows(html)).toEqual(table.rows.map((r) => r.row));
+    expect(bodyRows(html)[at]).toBe(row.row);
+    expect(shownCell(html, row.row, "E")).toBe("26.06.19");
+    expect(summarizeByDate(after.rows).find((g) => g.date === OLD)!.rows).toHaveLength(43);
     expect(getState().records.find((r) => r.id === rec.id)!.date).toBe(NEW);
   });
 
-  it("그날 전체 날짜 바꾸기: 확인을 취소하면 아무것도 쓰지 않는다. 확인하면 그날 44행만 새 날짜로, 이어진 행은 PATCH 하나로", async () => {
+  it("그날 전체 날짜 바꾸기: 확인을 취소하면 아무것도 쓰지 않는다. 확인하면 그날 44행만 새 날짜로, 이어진 행은 PATCH 하나로, 행 순서는 그대로", async () => {
     seed();
     const table = await maJeon();
     const group = summarizeByDate(table.rows).find((g) => g.date === OLD)!;
@@ -577,11 +585,18 @@ describe("리스트 「수정」 · 검사 날짜 바꾸기(행 하나·그날 �
     expect(drive.log.some((e) => /\/insert|\/worksheets\/add|\/copy/.test(e.path))).toBe(false);
 
     const after = await maJeon();
-    const groups = summarizeByDate(after.rows);
-    expect(groups.find((g) => g.date === OLD)).toBeUndefined();
-    const moved = groups.find((g) => g.date === NEW)!;
-    expect(group.rows.every((r) => moved.rows.some((m) => m.row === r.row))).toBe(true);
-    for (const r of after.rows) if (others.has(r.row)) expect(textOf(r, "E")).toBe(others.get(r.row));
+    expect(after.rows.map((r) => r.row)).toEqual(table.rows.map((r) => r.row));
+    expect(summarizeByDate(after.rows).find((g) => g.date === OLD)).toBeUndefined();
+    for (const r of after.rows) {
+      if (others.has(r.row)) expect(textOf(r, "E")).toBe(others.get(r.row));
+      else expect(textOf(r, "E")).toBe(NEW);
+    }
+    const html = renderSheet({ rows: after.rows, table: after, focus: EDITING, day: NEW });
+    expect(bodyRows(html)).toEqual(table.rows.map((r) => r.row));
+    for (const r of group.rows) expect(shownCell(html, r.row, "E")).toBe("26.06.19");
+    const newDay = summarizeByDate(after.rows).find((g) => g.date === NEW)!;
+    expect(html).toMatch(new RegExp(`<option value="${NEW}" selected="">26\\.06\\.19 · ${newDay.rows.length}행</option>`));
+    expect(html).toContain(`검사 날짜(E) · 그날 ${newDay.rows.length}행`);
     expect(getState().records.filter((r) => recIds.includes(r.id)).every((r) => r.date === NEW)).toBe(true);
   });
 
@@ -601,19 +616,30 @@ describe("리스트 「수정」 · 검사 날짜 바꾸기(행 하나·그날 �
     expect(rec.date).toBe(OLD);
   });
 
-  it("「수정」 전에는 그날 날짜·검사자·검사시간 칸이 없고, 「수정」 뒤에만 접힌 「그날 한꺼번에」 한 줄(그날 검사자·검사시간)로 보인다", async () => {
+  it("「수정」 전에는 그날 한꺼번에가 없고, 「수정」 뒤에만 표 위에 접힌 「그날 한꺼번에」. 날짜를 고르면 그날 행 수·검사자·검사시간 칸이 나온다", async () => {
     seed();
     getState().meta.dayStaff = { [OLD]: { dayType: "평일", insp1: "조우현", insp2: "심명보", timeStart: "10:00", timeEnd: "21:30" } };
     const table = await maJeon();
-    const group = summarizeByDate(table.rows).find((g) => g.date === OLD)!;
-    const readOnly = render(group, { date: OLD, editing: false, row: null }, table);
+    const rows = table.rows;
+    const readOnly = renderSheet({ rows, table, day: OLD });
+    expect(readOnly).not.toContain("그날 한꺼번에");
     expect(readOnly).not.toContain("날짜 바꾸기");
     expect(readOnly).not.toContain("작업일지에 저장");
     expect(readOnly).not.toContain('type="date"');
     expect(readOnly).not.toContain('type="time"');
-    expect(render(group, null, table)).not.toContain("날짜 바꾸기");
 
-    const editing = render(group, { date: OLD, editing: true, row: null }, table);
+    const unpicked = renderSheet({ rows, table, focus: EDITING });
+    expect(unpicked).toMatch(/<details class="dp"><summary>그날 한꺼번에 <span class="dp-caret">▸<\/span><\/summary>/);
+    expect(unpicked.indexOf("그날 한꺼번에")).toBeLessThan(unpicked.indexOf("<table"));
+    const dates = summarizeByDate(rows).filter((g) => g.date);
+    expect([...unpicked.matchAll(/<option value="(\d{4}-\d{2}-\d{2})"/g)].map((m) => m[1])).toEqual(dates.map((g) => g.date));
+    expect(unpicked).not.toContain(">날짜 바꾸기</button>");
+    expect(unpicked).not.toContain(">작업일지에 저장</button>");
+
+    const editing = renderSheet({ rows, table, focus: EDITING, day: OLD });
+    expect(editing).toMatch(/<details class="dp"><summary>그날 한꺼번에 <span class="dp-caret">▸<\/span><span class="dp-staff">26\.06\.18 · 조우현 · 심명보 · 10:00–21:30<\/span><\/summary>/);
+    expect(editing).not.toContain("<details class=\"dp\" open");
+    expect(editing).toContain("검사 날짜(E) · 그날 44행");
     expect(editing).toContain(">날짜 바꾸기</button>");
     expect(editing).toContain(">작업일지에 저장</button>");
     expect(editing).toMatch(new RegExp(`type="date"[^>]*value="${OLD}"`));
@@ -621,11 +647,11 @@ describe("리스트 「수정」 · 검사 날짜 바꾸기(행 하나·그날 �
     expect(editing).toMatch(/aria-label="검사자 2 \(그날\)" value="심명보"/);
     expect(editing).toMatch(/type="time"[^>]*value="10:00"/);
     expect(editing).toMatch(/type="time"[^>]*value="21:30"/);
-
-    expect(editing).toMatch(/<details class="dp"><summary>그날 한꺼번에 <span class="dp-caret">▸<\/span><span class="dp-staff">조우현 · 심명보 · 10:00–21:30<\/span><\/summary>/);
-    expect(editing).not.toContain("<details class=\"dp\" open");
     expect(editing).toMatch(/<button[^>]*class="xg-cb"[^>]*aria-label="[^"]* E\d+"[^>]*>/);
     expect(editing).not.toMatch(/<button[^>]*aria-label="[^"]* E\d+"[^>]*disabled/);
+
+    const undated = { ...rows[0], cells: rows[0].cells.map((c) => (c.col === "E" ? { ...c, value: "" } : c)) };
+    expect(renderSheet({ rows: [undated], table, focus: EDITING })).not.toContain("그날 한꺼번에");
   });
 });
 

@@ -7,7 +7,7 @@ import { fileOf } from "../excel/engine";
 import { CACHE_STALE_TEXT, REFRESHING_TEXT, openList, saveListCache, savedAtText, type CacheSlot, type ListView } from "./listLoad";
 import { FilterPanel, FilterBar } from "./ListFilterPanel";
 import { applyFilters, type ListFilters } from "./listFilter";
-import { DATE_PAGE, MODE_LABEL, adjacentRows, dotDate, gridText, summarizeByDate, toggleDate, toggleEditing, toggleRow, verdictOf, visibleColumns, type ColumnMode, type DateFocus, type DateGroup } from "./listLayout";
+import { MODE_LABEL, READ_ONLY, ROW_PAGE, adjacentRows, dotDate, gridText, summarizeByDate, toggleEditing, toggleRow, verdictOf, visibleColumns, type ColumnMode, type DateGroup, type ListFocus } from "./listLayout";
 
 const MODE_KEY = "paut-list-columns";
 function readMode(): ColumnMode {
@@ -235,7 +235,7 @@ export function staffSentNote(date: string, recs: InspectionRecord[]): string {
   return recs.length && recs.every((r) => r.steps?.ilji?.status === "done") ? `${head} · 작업일지에 반영됨` : `${head} · 작업일지에 아직 못 보냄(위 동기화 상태를 확인하세요)`;
 }
 
-function DayPanel(props: {
+function DayControls(props: {
   group: DateGroup;
   staff: StaffEdit;
   busy: boolean;
@@ -252,11 +252,7 @@ function DayPanel(props: {
     </label>
   );
   return (
-    <details className="dp">
-      <summary>
-        그날 한꺼번에 <span className="dp-caret">▸</span>
-        <span className="dp-staff">{staffText(props.staff)}</span>
-      </summary>
+    <>
       <div className="dp-row">
         <label className="dp-f wide">
           <span>검사 날짜(E) · 그날 {group.rows.length}행</span>
@@ -274,6 +270,37 @@ function DayPanel(props: {
         <span className="dp-hint">검사자·검사시간은 리스트에 칸이 없어 작업일지에 씁니다(동기화)</span>
         <button className="btn small primary" type="button" disabled={busy} onClick={() => onStaff(group, staff)}>작업일지에 저장</button>
       </div>
+    </>
+  );
+}
+
+function DayPanel(props: {
+  groups: DateGroup[];
+  day: string;
+  busy: boolean;
+  staffOf: (date: string) => StaffEdit;
+  onDay: (date: string) => void;
+  onMoveDate: (group: DateGroup, date: string) => void;
+  onStaff: (group: DateGroup, staff: StaffEdit) => void;
+}) {
+  const { groups, day, busy, staffOf, onDay } = props;
+  const group = groups.find((g) => g.date === day);
+  return (
+    <details className="dp">
+      <summary>
+        그날 한꺼번에 <span className="dp-caret">▸</span>
+        {group && <span className="dp-staff">{dotDate(group.date)} · {staffText(staffOf(group.date))}</span>}
+      </summary>
+      <label className="dp-f">
+        <span>날짜 고르기</span>
+        <select className="field-input" value={group ? day : ""} aria-label="그날 한꺼번에 날짜" disabled={busy} onChange={(e) => onDay(e.target.value)}>
+          <option value="">날짜를 고르세요</option>
+          {groups.map((g) => (
+            <option key={g.date} value={g.date}>{dotDate(g.date)} · {g.rows.length}행</option>
+          ))}
+        </select>
+      </label>
+      {group && <DayControls key={group.date} group={group} staff={staffOf(group.date)} busy={busy} onMoveDate={props.onMoveDate} onStaff={props.onStaff} />}
     </details>
   );
 }
@@ -345,8 +372,9 @@ function RowMenu(props: {
   );
 }
 
-function DateGrid(props: {
-  group: DateGroup;
+function SheetGrid(props: {
+  rows: LiveRow[];
+  shown: LiveRow[];
   cols: { col: string; title: string }[];
   unlocked: boolean;
   menuRow: number | null;
@@ -361,7 +389,7 @@ function DateGrid(props: {
   onMove: (row: LiveRow, neighbor: LiveRow) => void;
   onAction: (action: RowAction, row: LiveRow) => void;
 }) {
-  const { group, cols, unlocked, menuRow, busy, edit, recordOf, onRow, onCell, onEditText, onSave, onCancelEdit, onMove, onAction } = props;
+  const { rows, shown, cols, unlocked, menuRow, busy, edit, recordOf, onRow, onCell, onEditText, onSave, onCancelEdit, onMove, onAction } = props;
   return (
     <div className="xg-wrap">
       <table className={`xg${unlocked ? " unlocked" : ""}`}>
@@ -374,7 +402,7 @@ function DateGrid(props: {
           </tr>
         </thead>
         <tbody>
-          {group.rows.map((row) => {
+          {shown.map((row) => {
             const menu = unlocked && menuRow === row.row;
             return (
               <tr key={row.row}>
@@ -384,7 +412,7 @@ function DateGrid(props: {
                   ) : (
                     row.row
                   )}
-                  {menu && <RowMenu row={row} {...adjacentRows(group.rows, row)} record={recordOf(row)} busy={busy} onMove={onMove} onAction={onAction} onClose={() => onRow(row.row)} />}
+                  {menu && <RowMenu row={row} {...adjacentRows(rows, row)} record={recordOf(row)} busy={busy} onMove={onMove} onAction={onAction} onClose={() => onRow(row.row)} />}
                 </th>
                 {cols.map(({ col, title }) => {
                   const cell = row.cells.find((c) => c.col === col)!;
@@ -411,20 +439,23 @@ function DateGrid(props: {
 }
 
 /**
- * 검사 날짜 하나: 접힌 요약(날짜·행 수·합격/불합격·라인별 포인트 범위). 누르면 그 날짜의 행이 엑셀 같은 표로 펼쳐진다(읽기만).
- * 펼친 날짜의 「수정」을 눌러야 칸을 고치고, 행 번호로 순서 바꾸기·리페어 처리·삭제를 할 수 있다.
+ * 리스트 본문: 걸러진 행 전체를 엑셀 같은 표 하나로(시트 행 순서, 날짜로 묶지 않음), limit 행까지.
+ * 「수정」을 눌러야 칸을 고치고, 행 번호로 순서 바꾸기·리페어 처리·삭제, 표 위 「그날 한꺼번에」를 쓸 수 있다.
  */
-export function DateSummaryCard(props: {
-  group: DateGroup;
-  focus: DateFocus;
+export function ListSheet(props: {
+  rows: LiveRow[];
+  limit: number;
+  focus: ListFocus;
+  day: string;
   cols: { col: string; title: string }[];
   busy: boolean;
   edit: CellEdit | null;
   recordOf: (row: LiveRow) => InspectionRecord | null;
   staffOf: (date: string) => StaffEdit;
-  onDate: (date: string) => void;
   onEditing: () => void;
   onRow: (row: number) => void;
+  onDay: (date: string) => void;
+  onMore: () => void;
   onCell: (cell: LiveCell) => void;
   onEditText: (text: string) => void;
   onSave: () => void;
@@ -434,32 +465,23 @@ export function DateSummaryCard(props: {
   onMoveDate: (group: DateGroup, date: string) => void;
   onStaff: (group: DateGroup, staff: StaffEdit) => void;
 }) {
-  const { group, focus, busy, staffOf, onDate, onEditing, onMoveDate, onStaff } = props;
-  const open = focus?.date === group.date;
-  const unlocked = open && focus.editing;
+  const { rows, limit, focus, day, busy, staffOf, onEditing, onDay, onMore, onMoveDate, onStaff } = props;
+  const unlocked = focus.editing;
+  const days = useMemo(() => (unlocked ? summarizeByDate(rows).filter((g) => g.date) : []), [unlocked, rows]);
   return (
-    <section className={`ds${open ? " open" : ""}${unlocked ? " unlocked" : ""}`}>
-      <button type="button" className="ds-head" aria-expanded={open} onClick={() => onDate(group.date)}>
-        <span className="ds-top">
-          <strong>{dotDate(group.date) || "날짜 없음"}</strong>
-          <span>{group.rows.length}행</span>
-          <span className="ds-ok">합격 {group.pass}</span>
-          <span className={`ds-bad${group.fail ? " some" : ""}`}>불합격 {group.fail}</span>
-          <span className="ds-caret" aria-hidden="true">{open ? "▴" : "▾"}</span>
-        </span>
-        <span className="ds-lines">{group.lines.map((l) => `${l.short} · ${l.ranges}`).join("  /  ")}</span>
-      </button>
-      {open && (
-        <div className="ds-body">
-          <div className="ds-bar">
-            <span>{unlocked ? "칸을 눌러 고치기 · 행 번호: 순서·리페어·삭제" : "읽기 전용"}</span>
-            <button className={`btn small${unlocked ? " primary" : ""}`} type="button" disabled={busy} onClick={onEditing}>
-              {unlocked ? "완료" : "수정"}
-            </button>
-          </div>
-          {unlocked && group.date && <DayPanel key={group.date} group={group} staff={staffOf(group.date)} busy={busy} onMoveDate={onMoveDate} onStaff={onStaff} />}
-          <DateGrid {...props} unlocked={unlocked} menuRow={unlocked ? focus.row : null} />
-        </div>
+    <section className="lc-sheet">
+      <div className="lc-bar">
+        <span>{unlocked ? "칸을 눌러 고치기 · 행 번호: 순서·리페어·삭제" : "읽기 전용"}</span>
+        <button className={`btn small${unlocked ? " primary" : ""}`} type="button" disabled={busy} onClick={onEditing}>
+          {unlocked ? "완료" : "수정"}
+        </button>
+      </div>
+      {days.length > 0 && <DayPanel groups={days} day={day} busy={busy} staffOf={staffOf} onDay={onDay} onMoveDate={onMoveDate} onStaff={onStaff} />}
+      <SheetGrid {...props} shown={rows.slice(0, limit)} unlocked={unlocked} menuRow={unlocked ? focus.row : null} />
+      {rows.length > limit && (
+        <button type="button" className="btn block lc-more" onClick={onMore}>
+          더 보기 ({(rows.length - limit).toLocaleString("ko-KR")}행 남음)
+        </button>
       )}
     </section>
   );
@@ -484,8 +506,9 @@ export function ListScreen() {
   const [filters, setFilters] = useState<ListFilters>({});
   const [filterCol, setFilterCol] = useState<string | null>(null);
   const [mode, setMode] = useState<ColumnMode>(readMode);
-  const [limit, setLimit] = useState(DATE_PAGE);
-  const [focus, setFocus] = useState<DateFocus>(null);
+  const [limit, setLimit] = useState(ROW_PAGE);
+  const [focus, setFocus] = useState<ListFocus>(READ_ONLY);
+  const [day, setDay] = useState("");
   function chooseMode(next: ColumnMode): void {
     setMode(next);
     try { localStorage.setItem(MODE_KEY, next); } catch { /* 저장 불가 */ }
@@ -531,8 +554,9 @@ export function ListScreen() {
     lastSite.current = site;
     if (siteChanged) {
       setUndo(null);
-      setFocus(null);
-      setLimit(DATE_PAGE);
+      setFocus(READ_ONLY);
+      setDay("");
+      setLimit(ROW_PAGE);
       setFilters({});
       setFilterCol(null);
     }
@@ -569,7 +593,7 @@ export function ListScreen() {
     [],
   );
 
-  function refocus(next: (focus: DateFocus) => DateFocus): void {
+  function refocus(next: (focus: ListFocus) => ListFocus): void {
     setEdit(null);
     setNote("");
     setFocus(next);
@@ -578,7 +602,7 @@ export function ListScreen() {
   async function act(action: RowAction, row: LiveRow): Promise<void> {
     if (view.status !== "ok" || busy) return;
     setEdit(null);
-    setFocus((f) => f && { ...f, row: null });
+    setFocus((f) => ({ ...f, row: null }));
     setBusy(true);
     try {
       const res = await applyRowAction(action, view.table, row, (text) => window.confirm(text));
@@ -643,7 +667,6 @@ export function ListScreen() {
       setNote(`${cell.address} 저장됨${rec && fields ? ` · 입력 탭 카드도 고침${fields.date ? ` (${fields.date})` : ""}` : ""}`);
       setEdit(null);
       showEdited(table, new Set([row.row]));
-      if (cell.col === "E" && cellText(cell)) setFocus({ date: cellText(cell), editing: true, row: null });
     } catch (error) {
       setNote(error instanceof LiveConflictError ? error.message : listErrorText(error));
       if (error instanceof LiveConflictError) void load(true);
@@ -669,7 +692,7 @@ export function ListScreen() {
       if (!res.done) return;
       showRows(table, res.rows);
       setUndo(res.snapshot);
-      setFocus((f) => f && { ...f, row: res.snapshot ? null : neighbor.row });
+      setFocus((f) => ({ ...f, row: res.snapshot ? null : neighbor.row }));
     } catch (error) {
       setNote(error instanceof LiveConflictError || error instanceof LiveMoveRefused ? error.message : listErrorText(error));
       if (error instanceof LiveConflictError) void load(true);
@@ -719,7 +742,7 @@ export function ListScreen() {
       setNote(res.note);
       if (!res.done) return;
       showEdited(table, res.rows);
-      if (res.rows.size) setFocus({ date, editing: true, row: null });
+      if (res.rows.size) setDay(date);
     } catch (error) {
       setNote(listErrorText(error));
     } finally {
@@ -745,9 +768,8 @@ export function ListScreen() {
 
   const table = view.status === "ok" ? view.table : null;
   const shownRows = useMemo(() => (table ? applyFilters(table.rows, filters) : []), [table, filters]);
-  useEffect(() => setLimit(DATE_PAGE), [filters]);
+  useEffect(() => setLimit(ROW_PAGE), [filters]);
   const cols = useMemo(() => (table ? visibleColumns(table.header, mode) : []), [table, mode]);
-  const groups = useMemo(() => summarizeByDate(shownRows), [shownRows]);
   const recordOf = (row: LiveRow) => (table ? matchRecord(session.records, table, row) : null);
   const actRef = useRef(act);
   actRef.current = act;
@@ -774,7 +796,7 @@ export function ListScreen() {
         </select>
         {target && (
           <p className="nav-hint">
-            {LIST_BOOK_LABEL[target.book]} · 시트 「{target.sheetName}」 · OneDrive 에서 바로 읽음. 날짜를 눌러 펼치고 「수정」을 눌러야 고칠 수 있고, 고친 칸만 엑셀에 씁니다(시트·행은 만들지 않음).
+            {LIST_BOOK_LABEL[target.book]} · 시트 「{target.sheetName}」 · OneDrive 에서 바로 읽음. 시트 행 순서 그대로 보이며 「수정」을 눌러야 고칠 수 있고, 고친 칸만 엑셀에 씁니다(시트·행은 만들지 않음).
           </p>
         )}
         {view.status === "ok" && duplicates.length > 0 && <div className="warn">{duplicateRowsText(view.table.sheetName, duplicates)}</div>}
@@ -851,36 +873,29 @@ export function ListScreen() {
               <div className="empty-note">필터에 맞는 행이 없습니다.</div>
             ) : (
               <>
-                <div className="lc-list">
-                  {groups.slice(0, limit).map((group) => (
-                    <DateSummaryCard
-                      key={group.date}
-                      group={group}
-                      focus={focus}
-                      cols={cols}
-                      busy={busy}
-                      edit={edit}
-                      recordOf={recordOf}
-                      staffOf={dayStaffOn}
-                      onDate={(date) => refocus((f) => toggleDate(f, date))}
-                      onEditing={() => refocus(toggleEditing)}
-                      onRow={(row) => refocus((f) => toggleRow(f, row))}
-                      onCell={onCell}
-                      onEditText={(text) => setEdit((e) => e && { ...e, text })}
-                      onSave={() => void save()}
-                      onCancelEdit={() => setEdit(null)}
-                      onMove={onMove}
-                      onAction={onAction}
-                      onMoveDate={onMoveDate}
-                      onStaff={onStaff}
-                    />
-                  ))}
-                </div>
-                {groups.length > limit && (
-                  <button type="button" className="btn block lc-more" onClick={() => setLimit(limit + DATE_PAGE)}>
-                    더 보기 ({(groups.length - limit).toLocaleString("ko-KR")}일 남음)
-                  </button>
-                )}
+                <ListSheet
+                  rows={shownRows}
+                  limit={limit}
+                  focus={focus}
+                  day={day}
+                  cols={cols}
+                  busy={busy}
+                  edit={edit}
+                  recordOf={recordOf}
+                  staffOf={dayStaffOn}
+                  onEditing={() => refocus(toggleEditing)}
+                  onRow={(row) => refocus((f) => toggleRow(f, row))}
+                  onDay={setDay}
+                  onMore={() => setLimit(limit + ROW_PAGE)}
+                  onCell={onCell}
+                  onEditText={(text) => setEdit((e) => e && { ...e, text })}
+                  onSave={() => void save()}
+                  onCancelEdit={() => setEdit(null)}
+                  onMove={onMove}
+                  onAction={onAction}
+                  onMoveDate={onMoveDate}
+                  onStaff={onStaff}
+                />
                 <div className="lc-end" />
               </>
             )}

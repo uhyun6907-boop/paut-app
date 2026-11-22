@@ -1,5 +1,5 @@
 /**
- * 리스트 탭 휴대폰 보기: 검사 날짜마다 요약 한 줄, 누르면 그 날짜의 행이 엑셀 같은 표로 펼쳐진다(시트 행 순서 그대로).
+ * 리스트 탭 휴대폰 보기: 걸러진 행 전체를 엑셀 같은 표 하나로, 시트 행 순서 그대로 보인다(날짜로 묶지 않음).
  * 표의 열은 시트 열 순서: 주요 열(날짜·라인·포인트·판정·비고) 또는 모든 열(A–S).
  */
 import { rangesFromPoints } from "../domain/history";
@@ -12,8 +12,8 @@ export const KEY_COLS = ["E", "F", "G", "P", "S"] as const;
 export const ALL_LAST_COL = "S";
 export type ColumnMode = "key" | "all";
 export const MODE_LABEL: Record<ColumnMode, string> = { key: "주요 열", all: "모든 열" };
-/** 한 번에 그리는 날짜 요약 수. '더 보기' 로 늘린다. */
-export const DATE_PAGE = 30;
+/** 한 번에 그리는 행 수. '더 보기' 로 늘린다. */
+export const ROW_PAGE = 100;
 
 const FALLBACK_TITLE: Record<string, string> = { E: "날짜", F: "라인", G: "포인트", P: "판정", S: "비고" };
 
@@ -121,20 +121,17 @@ export function summarizeByDate(rows: LiveRow[]): DateGroup[] {
     }));
 }
 
-/** 펼친 날짜(한 번에 하나)와 그 날짜의 「수정」 상태, 수정 중 메뉴를 연 행(행 번호). */
-export type DateFocus = { date: string; editing: boolean; row: number | null } | null;
+/** 리스트의 「수정」 상태와 수정 중 메뉴를 연 행(행 번호). */
+export type ListFocus = { editing: boolean; row: number | null };
 
-/** 요약을 누르면 그 날짜만 펼친다(다른 날짜는 접힘). 펼친 날짜를 다시 누르면 접는다. */
-export function toggleDate(focus: DateFocus, date: string): DateFocus {
-  return focus?.date === date ? null : { date, editing: false, row: null };
-}
+export const READ_ONLY: ListFocus = { editing: false, row: null };
 
-/** 펼친 날짜의 「수정」/「완료」. */
-export function toggleEditing(focus: DateFocus): DateFocus {
-  return focus && { date: focus.date, editing: !focus.editing, row: null };
+/** 「수정」/「완료」. */
+export function toggleEditing(focus: ListFocus): ListFocus {
+  return { editing: !focus.editing, row: null };
 }
 
 /** 「수정」 중에만 행 번호를 눌러 메뉴를 연다. 연 행을 다시 누르면 닫는다. */
-export function toggleRow(focus: DateFocus, row: number): DateFocus {
-  return focus?.editing ? { ...focus, row: focus.row === row ? null : row } : focus;
+export function toggleRow(focus: ListFocus, row: number): ListFocus {
+  return focus.editing ? { ...focus, row: focus.row === row ? null : row } : focus;
 }

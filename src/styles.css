@@ -553,24 +553,12 @@ button.mini strong { color: var(--text); font-size: 15px; font-weight: 800; }
 .lc-mode { display: flex; gap: 6px; margin: 8px 12px 0; }
 .lc-mode .chip { flex: 1; min-height: 36px; font-size: 14px; }
 .chip-select { appearance: none; -webkit-appearance: none; color: var(--accent); font-size: 13px; }
-.lc-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 12px; }
+.lc-sheet { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 8px 12px; }
+.lc-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.lc-bar span { margin-right: auto; }
 .lc-end { height: 90px; }
-.lc-more { margin: 0 12px; width: calc(100% - 24px); }
-.ds { background: #fff; border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); min-width: 0; overflow: hidden; }
-.ds.open { border-color: #9cc3ff; }
-.ds.unlocked { border-color: var(--accent); }
-.ds-head { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; background: transparent; border: 0; text-align: left; color: var(--text); font: inherit; }
-.ds-top { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
-.ds-top strong { font-size: 16px; font-weight: 800; color: var(--text); }
-.ds-ok { color: #178a3a; font-weight: 700; }
-.ds-bad { font-weight: 700; }
-.ds-bad.some { color: #d70015; }
-.ds-caret { margin-left: auto; color: var(--muted); }
-.ds-lines { font-size: 13px; color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
-.ds-body { border-top: 1px solid var(--border); padding: 4px 8px 8px; }
-.ds-bar { display: flex; align-items: center; gap: 8px; padding: 2px 2px 4px; font-size: 12px; color: var(--muted); }
-.ds-bar span { margin-right: auto; }
-.dp { margin: 0 0 6px; padding: 0 8px; border-radius: 8px; background: #f3f8ff; }
+.lc-more { width: 100%; }
+.dp { margin: 0; padding: 0 8px; border-radius: 8px; background: #f3f8ff; }
 .dp[open] { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
 .dp summary { display: flex; align-items: baseline; gap: 8px; min-height: 32px; padding: 7px 0; font-size: 12px; font-weight: 800; color: var(--accent); list-style: none; cursor: pointer; white-space: nowrap; }
 .dp summary::-webkit-details-marker { display: none; }
