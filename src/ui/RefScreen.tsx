@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { JACKET_ROWS, jacketButtonLabel, jacketPaut, jacketScan, jacketSizeLabel, type JacketRow } from "../domain/jacket";
 import { PAUT_OD, SCH_ORDER, SCHEDULE, inchKey, nearestThickness, sizeChoices } from "../domain/reference";
 import { inchLabel } from "../domain/size";
 import { useDrill } from "./drill";
+import { loadFavorites, saveFavorites, toggleFavorite, type FavoriteKind } from "./refFavorites";
 
 const SIZES = sizeChoices();
 
@@ -12,6 +13,12 @@ export function RefScreen() {
   const [jacketA, setJacketA] = useState<number | null>(null);
   const [mat, setMat] = useState<"cs" | "ss">("cs");
   const [openSch, setOpenSch] = useState<number | null>(null);
+  const [favorites, setFavorites] = useState(loadFavorites);
+  const toggle = (kind: FavoriteKind, id: number) => {
+    const next = toggleFavorite(favorites, kind, id);
+    saveFavorites(next);
+    setFavorites(next);
+  };
   const paut = PAUT_OD.find((p) => p.inch === inch);
   const sch = inch == null ? undefined : SCHEDULE[inchKey(inch)];
   const jacket = JACKET_ROWS.find((row) => row.a === jacketA) ?? null;
@@ -37,19 +44,20 @@ export function RefScreen() {
         <button className={tab === "jacket" ? "on" : ""} type="button" onClick={() => setTab("jacket")}>이중보온관</button>
       </div>
       {tab === "od" && inch == null && (
-        <div className="size-grid">
-          {SIZES.map((s) => (
-            <button key={s.inch} className="size-btn" type="button" onClick={() => { setInch(s.inch); setOpenSch(null); }}>
-              {inchLabel(s.inch)} / {s.a}A
-              <small>{s.hasScan ? "스캔" : "스케줄만"}</small>
-            </button>
-          ))}
-        </div>
+        <SizeList
+          items={SIZES}
+          idOf={(s) => s.inch}
+          favorites={favorites.od}
+          onToggle={(id) => toggle("od", id)}
+          onOpen={(id) => { setInch(id); setOpenSch(null); }}
+          label={(s) => <>{inchLabel(s.inch)} / {s.a}A<small>{s.hasScan ? "스캔" : "스케줄만"}</small></>}
+        />
       )}
       {odOpen && (
         <div>
           <button className="ref-back" type="button" onClick={() => { setInch(null); setOpenSch(null); }}>‹ 관경 목록</button>
           <div className="scan-hero">
+            <FavoriteStar on={favorites.od.includes(inch!)} onToggle={() => toggle("od", inch!)} />
             <div className="label">스캔길이</div>
             <div className="value">{paut?.scan ?? "—"}</div>
             <div className="who">{inchLabel(inch!)} / {(paut || sch)?.a}A</div>
@@ -111,21 +119,85 @@ export function RefScreen() {
         </div>
       )}
       {tab === "jacket" && !jacket && (
-        <div className="size-grid">
-          {JACKET_ROWS.map((row) => (
-            <button key={row.a} className="size-btn" type="button" onClick={() => setJacketA(row.a)}>
-              {jacketButtonLabel(row)}
-              <small>{row.mat}</small>
-            </button>
-          ))}
-        </div>
+        <SizeList
+          items={JACKET_ROWS}
+          idOf={(row) => row.a}
+          favorites={favorites.jacket}
+          onToggle={(id) => toggle("jacket", id)}
+          onOpen={setJacketA}
+          label={(row) => <>{jacketButtonLabel(row)}<small>{row.mat}</small></>}
+        />
       )}
-      {jacketOpen && jacket && <JacketDetail row={jacket} onBack={() => setJacketA(null)} />}
+      {jacketOpen && jacket && (
+        <JacketDetail
+          row={jacket}
+          favorite={favorites.jacket.includes(jacket.a)}
+          onToggleFavorite={() => toggle("jacket", jacket.a)}
+          onBack={() => setJacketA(null)}
+        />
+      )}
     </div>
   );
 }
 
-function JacketDetail({ row, onBack }: { row: JacketRow; onBack: () => void }) {
+function SizeList<T>({ items, idOf, favorites, onToggle, onOpen, label }: {
+  items: readonly T[];
+  idOf: (item: T) => number;
+  favorites: readonly number[];
+  onToggle: (id: number) => void;
+  onOpen: (id: number) => void;
+  label: (item: T) => ReactNode;
+}) {
+  const starred = items.filter((item) => favorites.includes(idOf(item)));
+  const grid = (list: readonly T[]) => (
+    <div className="size-grid">
+      {list.map((item) => {
+        const id = idOf(item);
+        return (
+          <div key={id} className="size-cell">
+            <button className="size-btn" type="button" onClick={() => onOpen(id)}>{label(item)}</button>
+            <FavoriteStar on={favorites.includes(id)} onToggle={() => onToggle(id)} />
+          </div>
+        );
+      })}
+    </div>
+  );
+  return (
+    <>
+      {starred.length > 0 ? (
+        <section className="fav-section">
+          <div className="section-title">즐겨찾기</div>
+          {grid(starred)}
+          <div className="section-title">전체</div>
+        </section>
+      ) : (
+        <p className="fav-hint">☆ 별을 누르면 위에 모아 둡니다</p>
+      )}
+      {grid(items)}
+    </>
+  );
+}
+
+function FavoriteStar({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className={`fav-star${on ? " on" : ""}`}
+      type="button"
+      aria-pressed={on}
+      aria-label={on ? "즐겨찾기 해제" : "즐겨찾기 추가"}
+      onClick={(event) => { event.stopPropagation(); onToggle(); }}
+    >
+      {on ? "★" : "☆"}
+    </button>
+  );
+}
+
+function JacketDetail({ row, favorite, onToggleFavorite, onBack }: {
+  row: JacketRow;
+  favorite: boolean;
+  onToggleFavorite: () => void;
+  onBack: () => void;
+}) {
   const paut = jacketPaut(row.a);
   const length = jacketScan(row.a);
   const scan = paut && (paut.ds != null || paut.dl != null) ? sl(paut.ds, paut.dl) : null;
@@ -133,6 +205,7 @@ function JacketDetail({ row, onBack }: { row: JacketRow; onBack: () => void }) {
     <div>
       <button className="ref-back" type="button" onClick={onBack}>‹ 관경 목록</button>
       <div className="scan-hero">
+        <FavoriteStar on={favorite} onToggle={onToggleFavorite} />
         <div className="label">스캔길이</div>
         <div className="value">{length ?? "—"}{length != null ? <span className="unit"> mm</span> : null}</div>
         <div className="who">{jacketSizeLabel(row)}</div>

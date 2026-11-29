@@ -212,6 +212,18 @@ button { cursor: pointer; border: none; background: none; }
   min-height: 64px; font-size: 16px; border-radius: 14px;
 }
 .ref .size-btn small { color: #8e8e93; font-weight: 700; }
+.ref .size-cell { position: relative; display: grid; }
+.ref .size-cell .size-btn { padding-top: 18px; }
+.ref .fav-section .section-title:first-child { margin-top: 0; }
+.ref .fav-hint { margin: 6px 2px 8px; font-size: 12px; font-weight: 700; color: #8e8e93; }
+.fav-star {
+  position: absolute; top: 0; right: 0; z-index: 1; width: 44px; height: 44px;
+  display: flex; align-items: flex-start; justify-content: flex-end; padding: 5px 7px;
+  background: none; border: none; font-size: 18px; line-height: 1; color: #c7c7cc;
+}
+.fav-star.on { color: #ff9f0a; }
+.ref .scan-hero { position: relative; }
+.ref .scan-hero .fav-star { width: 52px; height: 52px; padding: 10px 12px; font-size: 26px; }
 .ref .scan-hero {
   background: #fff; border: none; box-shadow: var(--shadow); color: #1c1c1e;
 }
