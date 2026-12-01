@@ -693,8 +693,24 @@ async function listBookStep(
         return rows?.shift();
       };
       // 보낸 것으로 표시됐는데 Y열에 앱 ID 가 없는 기록(예: 11/11 S28) → 새 행으로 다시 쓴다.
+      // 군포·마전: 그날 그 라인의 다른 앱 행(Y)은 엑셀에 그대로 있는데 이 기록 행만 없으면, 사람이 엑셀에서 그 줄을 지운 것이다
+      // (예: 11/17 아전 군포 중복 S06·R12 를 지우고 나머지를 고침). 엑셀이 기준이므로 다시 쓰지 않고 이 기기에서도 지운다.
+      const dayLineRows = (rec: InspectionRecord): boolean => {
+        if (book !== "listGm") return false;
+        const serial = isoToExcelSerial(rec.date);
+        const line = rec.line.trim().toUpperCase();
+        return colF.some((row, i) => {
+          const y = colY[i]?.[0];
+          if (typeof y !== "string" || !y.trim() || y.trim() === rec.id) return false;
+          return Number(colE[i]?.[0]) === serial && String(row?.[0] ?? "").trim().toUpperCase() === line;
+        });
+      };
       for (const rec of verifyBySheet.get(sheetName) ?? []) {
         if (byId.has(rec.id) || dupIds.has(rec.id)) continue;
+        if (dayLineRows(rec)) {
+          check.pulled.push({ id: rec.id, patch: { deleted: true, sync: "synced", syncError: undefined } });
+          continue;
+        }
         // 군포·마전: 리스트 단계만 다시 한다(작업일지·명세서에 이미 반영된 것은 그대로 — 두 번 세지 않음).
         if (book === "listGm") rec.steps = rec.steps ? { ...rec.steps, list: undefined } : undefined;
         else rec.steps = undefined;

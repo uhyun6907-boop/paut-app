@@ -36,7 +36,7 @@ import {
 } from "./engine";
 import { readIljiDay } from "./iljiBook";
 import { LIST_LAYOUT, listBookOf, parseListWorkbook, writeListRow } from "./listBook";
-import { columnLetter, readSheet, unzipXlsx, workbookSheets, xmlText, type ZipFiles } from "./ooxml";
+import { columnLetter, readSheet, setCell, setXml, unzipXlsx, workbookSheets, xmlText, type ZipFiles } from "./ooxml";
 import { readPautRows } from "./statementBook";
 
 beforeAll(() => {
@@ -462,5 +462,32 @@ describe("새 행 서식은 바로 위 행과 같다(지성 마전 PA 313행: �
       ["R30", jobs[1].id],
     ]);
     expect(drive.requests((e) => e.path.includes("/format/font") && e.method === "PATCH" && e.status === 500).length).toBeGreaterThan(0);
+  });
+});
+
+describe("엑셀에서 지운 앱 줄(실제: 11/17 아전 군포 중복 S06·R12 를 지우고 나머지를 고침)", () => {
+  it("그날 그 라인의 다른 앱 줄은 남아 있고 이 기록 줄만 없으면 다시 쓰지 않고 이 기기에서도 지운다. 그날 줄이 통째로 없으면 예전처럼 다시 쓴다", async () => {
+    const d = realDrive();
+    const day = { date: "2026-11-17", line: "GP-002-750A" };
+    const recs = [aj("S07", PASS, day), aj("S08", PASS, day), aj("R07", PASS, day), aj("S01", PASS, { date: "2026-11-18", line: "GP-003-750A" })];
+    await sync(d, { jobs: recs, all: recs });
+    const sent = recs.map((r) => ({ ...r, sync: "synced" as const, steps: { list: { status: "done" as const }, ilji: { status: "done" as const }, statement: { status: "done" as const } } }));
+    // 사용자가 엑셀에서 S08 줄과 11/18 S01 줄을 지움(행 내용 삭제)
+    const sheet = workbookSheets(d.files(LIST_GM_ID)).find((s) => s.name === "아전 군포 PA")!;
+    const rowOf = (id: string) => [...cells(d.files(LIST_GM_ID), "아전 군포 PA").values()].find((c) => c.col === "Y" && c.v === id)!.row;
+    let xml = readSheet(d.files(LIST_GM_ID), "아전 군포 PA").xml;
+    for (const id of [sent[1].id, sent[3].id]) {
+      const row = rowOf(id);
+      for (const col of "BCDEFGHIJKLMNOPQRSTUVWXY") xml = setCell(xml, `${col}${row}`, { kind: "empty" });
+    }
+    setXml(d.files(LIST_GM_ID), sheet.path, xml);
+
+    const out = await sync(d, { jobs: [], all: sent, backfill: true });
+    // S08: 그날 GP-002 의 다른 앱 줄(S07·R07)이 남아 있음 → 지운 것으로 봄
+    expect(out.pulled).toContainEqual({ id: sent[1].id, patch: { deleted: true, sync: "synced", syncError: undefined } });
+    const after = parseListWorkbook(d.files(LIST_GM_ID), "listGm").flatMap((s) => s.records);
+    expect(after.filter((r) => r.date === "2026-11-17" && r.point === "S08")).toHaveLength(0);
+    // 11/18 GP-003: 그날 그 라인 줄이 통째로 없음 → 예전처럼 다시 씀
+    expect(after.filter((r) => r.date === "2026-11-18" && r.point === "S01")).toHaveLength(1);
   });
 });
