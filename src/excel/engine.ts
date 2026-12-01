@@ -8,6 +8,7 @@ import { appIdRows, LIST_LAYOUT, listBookOf, listDiameterValue, listSheetOf, ord
 import { dropCalcChain, moveRowCells, readSheet, setXml, shiftRowNumbers, unzipXlsx, workbookSheets, xmlText, zipXlsx, type ZipFiles } from "./ooxml";
 import { expectedMonthSheetName, readLengths, readPautRows, writePautLines, type PautLine, type SheetOwnership } from "./statementBook";
 import { diffSheet, toRangeWrites } from "./cellDiff";
+import { checkListRows } from "./listCheck";
 import { ajeonLines, expectedAjeonSheet, findAjeonSheet, writeAjeonLines } from "./ajeonStatement";
 import { GraphError, listRowFormulas, type GraphCell, type GraphClient, type WorkbookSession } from "../sync/graph";
 import { duplicateRowsText, excelRowPatch } from "./liveList";
@@ -808,6 +809,19 @@ async function listBookStep(
       }
       if (last > lastBefore && lastBefore >= 6) {
         await copyRowFormat(wb!, ws.id, lastBefore, lastBefore + 1, last).catch((error) => console.warn(`${listLabel(book)} '${sheetName}' 새 행 서식 복사 실패(값은 저장됨)`, error));
+      }
+      // 리스트 숫자 점검: 쓴 뒤 다시 읽어 이번 날짜·라인의 줄 수·중복 포인트를 본다. 점검이 실패해도 동기화는 그대로.
+      const targets = [...group, ...(verifyBySheet.get(sheetName) ?? [])];
+      if (targets.length && last >= 6) {
+        try {
+          const back = await wb.readValues(ws.id, `E6:G${last}`);
+          const rows = back.map((v, i) => ({ row: 6 + i, date: v?.[0], line: v?.[1], point: v?.[2] }));
+          const res = checkListRows(sheetName, rows, targets, sheetMates(args.all, book, sheetName), run.excelRows);
+          run.report.listChecked = [...(run.report.listChecked ?? []), ...res.checked];
+          run.report.listChecks = [...(run.report.listChecks ?? []), ...res.issues];
+        } catch (error) {
+          console.warn(`${listLabel(book)} '${sheetName}' 리스트 점검 실패(동기화는 그대로)`, error);
+        }
       }
     }
     run.listOk(book, written);

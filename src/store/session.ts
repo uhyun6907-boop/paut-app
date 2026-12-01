@@ -38,6 +38,7 @@ import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuth
 import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT } from "../sync/timeout";
 import { listBookOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
+import { mergeListChecks } from "../excel/listCheck";
 import { defaultDayType } from "../excel/iljiBook";
 import { kvGet, kvSet } from "./db";
 import { aggregateSteps } from "./syncStatus";
@@ -939,10 +940,23 @@ function applyOutcome(pending: InspectionRecord[], outcome: GraphSyncOutcome): v
       rec.syncError = undefined;
     }
   }
+  // 리스트 숫자 점검: 이번에 다시 본 날짜·라인은 새 결과로, 안 본 것은 지난 결과를 그대로 남긴다(맞을 때까지 계속 보임).
+  outcome.report.listChecks = mergeListChecks(state.syncReport?.listChecks, outcome.report.listChecked, outcome.report.listChecks);
+  outcome.report.listChecked = undefined;
   state.syncReport = outcome.report;
   patch({ syncReport: outcome.report });
+  void kvSet("syncReport", outcome.report);
   const failed = SYNC_FILES.filter((f) => outcome.report.files[f].status === "error").map((f) => SYNC_FILE_LABEL[f]);
   if (failed.length) toast(`${failed.join("·")} 반영 실패 · 위의 '다시 시도'를 누르세요`);
+}
+
+/** 리스트 숫자 점검 알림을 '확인함'으로 닫는다. */
+export function dismissListChecks(): void {
+  if (!state.syncReport?.listChecks?.length) return;
+  const report: SyncReport = { ...state.syncReport, listChecks: [] };
+  state.syncReport = report;
+  patch({ syncReport: report });
+  void kvSet("syncReport", report);
 }
 
 let initOnce: Promise<void> | null = null;

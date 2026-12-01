@@ -33,6 +33,8 @@ export interface SyncPanelModel {
   canRetry: boolean;
   /** 로그인 만료로 대기 중. 버튼은 '다시 시도' 대신 '다시 로그인'. */
   login: boolean;
+  /** 리스트 숫자 점검에서 안 맞은 것(빨간 글씨). 예: "아전 군포 11/17 AJ-750A: 앱 12개 · 리스트 14줄 (S06 2줄)" */
+  checks: string[];
 }
 
 /**
@@ -120,9 +122,15 @@ export function syncPanelModel(
     title = ctx.syncing ? "엑셀에 보내는 중…" : `엑셀 대기 ${waiting}건`;
     tone = "wait";
   }
+  const checks = (report?.listChecks ?? []).map((c) => c.text);
+  if (checks.length && !title) {
+    title = "리스트 숫자가 안 맞아요 — 리스트를 열어 확인하세요";
+    tone = "bad";
+  }
   return {
+    checks,
     // 로그인만 필요할 때는 화면 위 '로그인 필요' 배너가 안내한다(패널을 겹쳐 띄우지 않음). 패널이 보일 때는 버튼이 '다시 로그인'.
-    visible: anyError || (offline && waiting > 0) || calm.length > 0,
+    visible: anyError || (offline && waiting > 0) || calm.length > 0 || checks.length > 0,
     tone,
     title,
     lines,

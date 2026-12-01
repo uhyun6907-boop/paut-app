@@ -61,6 +61,17 @@ export interface SyncReport {
   files: Record<SyncFile, { status: "ok" | "error" | "skip" | "idle"; message?: string; count?: number }>;
   /** 검사리스트 파일별 결과(이번에 다룬 파일만). files.list 는 두 리스트를 합친 결과. */
   lists?: Partial<Record<ListBookKind, { status: "ok" | "error" | "skip" | "idle"; message?: string; count?: number }>>;
+  /** 리스트 숫자 점검에서 안 맞은 것(앱 기록 수 ≠ 리스트 줄 수, 같은 포인트 두 줄). 다시 점검해 맞으면 사라진다. */
+  listChecks?: ListCheckIssue[];
+  /** 이번 동기화에서 점검한 키(시트|날짜|라인). 지난 점검 결과를 지울 때 쓴다. */
+  listChecked?: string[];
+}
+
+export interface ListCheckIssue {
+  /** 시트|YYYY-MM-DD|라인 */
+  key: string;
+  /** 예: "아전 군포 11/17 AJ-750A: 앱 12개 · 리스트 14줄 (S06 2줄, R12 2줄)" */
+  text: string;
 }
 
 /** 그날 작업일지에 쓸 검사자·근무시간. 저장할 때 날짜별로 남긴다. */

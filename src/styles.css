@@ -497,6 +497,9 @@ button.mini strong { color: var(--text); font-size: 15px; font-weight: 800; }
 .sync-panel.ask .sync-panel-title { font-size: 16px; color: #fed7aa; }
 .sync-panel-title { font-weight: 800; font-size: 14px; margin-bottom: 6px; }
 .sync-panel-ask { margin: 0 0 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid #fb923c; background: rgba(154,52,18,.45); color: #fed7aa; font-weight: 800; font-size: 14px; }
+.sync-panel-checks { margin: 0 0 8px; padding: 8px; border-radius: 8px; border: 1px solid #ef4444; background: rgba(127,29,29,.45); color: #fecaca; }
+.sync-panel-checks-title { font-weight: 800; font-size: 14px; margin-bottom: 4px; }
+.sync-panel-checks ul { margin: 0 0 6px; padding-left: 18px; font-size: 14px; font-weight: 700; }
 .sync-panel-hint { margin: 0 0 6px; font-size: 12px; opacity: .85; }
 .sync-panel-lines { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; line-height: 1.45; }
 .sync-panel-lines li { display: flex; gap: 6px; }
