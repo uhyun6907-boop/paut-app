@@ -8,6 +8,7 @@ import { appIdRows, LIST_LAYOUT, listBookOf, listDiameterValue, listSheetOf, ord
 import { dropCalcChain, moveRowCells, readSheet, setXml, shiftRowNumbers, unzipXlsx, workbookSheets, xmlText, zipXlsx, type ZipFiles } from "./ooxml";
 import { expectedMonthSheetName, readLengths, readPautRows, writePautLines, type PautLine, type SheetOwnership } from "./statementBook";
 import { diffSheet, toRangeWrites } from "./cellDiff";
+import { ajeonLines, expectedAjeonSheet, findAjeonSheet, writeAjeonLines } from "./ajeonStatement";
 import { GraphError, listRowFormulas, type GraphCell, type GraphClient, type WorkbookSession } from "../sync/graph";
 import { duplicateRowsText, excelRowPatch } from "./liveList";
 import { copyRowFormat } from "../sync/rowFormat";
@@ -18,7 +19,11 @@ export type BookKind = SyncFile | "listGm" | "statementAj";
 /** 설정의 파일. 군포·마전은 예전 설정에 칸이 없으면(undefined) 드라이브 루트의 기본 파일을 쓴다. */
 export function fileOf(config: AppConfig, kind: BookKind): DriveFile | null {
   if (kind === "listGm") return config.files.listGm === undefined ? { ...LIST_GM_FILE } : config.files.listGm;
-  if (kind === "statementAj") return config.files.statementAj === undefined ? { ...STATEMENT_AJ_FILE } : config.files.statementAj;
+  if (kind === "statementAj") {
+    // 예전 .xls(옛 형식)를 골라 둔 설정은 쓸 수 없으므로 기본 .xlsx 파일로 바꿔 쓴다.
+    const picked = config.files.statementAj;
+    return picked === undefined || (picked && /\.xls$/i.test(picked.name)) ? { ...STATEMENT_AJ_FILE } : picked;
+  }
   return config.files[kind];
 }
 
@@ -985,21 +990,91 @@ interface MonthGroup {
 
 async function statementStep(args: GraphSyncArgs, run: Run, jobs: InspectionRecord[], candidates: InspectionRecord[], all: InspectionRecord[]): Promise<void> {
   const aj = (r: InspectionRecord) => statementBookOf(args.config, r.site) === "statementAj";
-  ajeonStatementWait(run, [...jobs, ...candidates].filter(aj));
+  const ajRecs = [...jobs, ...candidates].filter(aj);
+  if (ajRecs.length) await ajeonStatementStep(args, run, ajRecs, all);
   const rest = (r: InspectionRecord) => !aj(r);
   if (jobs.some(rest) || candidates.some(rest)) await statementStepFor(args, run, jobs.filter(rest), candidates.filter(rest), all);
 }
 
-/**
- * 아전 군포 명세서는 '01_PAUT 거래명세서 (아전, 승재)' 에 들어가는데, 그 파일은 지금 .xls(옛 형식)라 Graph 로 칸을 쓸 수 없고,
- * 양식도 02 와 다르다(일자·품명·관경·수량(개소)·단가(개소당)·금액). 02 양식으로 쓰면 명세서가 망가지므로
- * 01 전용 입력을 만들 때까지 01 파일에는 아무것도 쓰지 않고 '대기'로 둔다(실패 아님 — 기록은 그대로, 나중에 채운다).
- */
-export const AJEON_WAIT_TEXT = "아전 군포 명세서는 01 파일(.xls)을 .xlsx로 바꾼 뒤 채웁니다";
+/** 데모(로그인 없음)에서는 아전 명세서를 쓰지 않는다. */
+export const AJEON_DEMO_TEXT = "아전 군포 명세서는 로그인 후 01 파일에 채웁니다";
 
-function ajeonStatementWait(run: Run, recs: InspectionRecord[]): void {
-  const waiting = recs.filter((r) => needs(r, "statement"));
-  if (waiting.length) run.mark(waiting, "statement", "wait", AJEON_WAIT_TEXT);
+/**
+ * 아전 군포 명세서: '01_PAUT 거래명세서 (아전).xlsx' 의 '아전 군포 YYMM' 시트(양식은 ajeonStatement.ts).
+ * 사람이 적은 줄(같은 날짜·관경)은 그대로 두고, 앱이 쓴 줄·빈 줄에만 쓴다. 시트가 없으면 만들지 않고 대기.
+ */
+async function ajeonStatementStep(args: GraphSyncArgs, run: Run, recs: InspectionRecord[], all: InspectionRecord[]): Promise<void> {
+  const { client } = args;
+  const owned = args.ownership ?? ownership;
+  const todo = recs.filter((r) => needs(r, "statement"));
+  if (!todo.length) return;
+  const months = new Map<string, InspectionRecord[]>();
+  const addMonth = (site: string, ym: string, rec?: InspectionRecord) => {
+    const k = `${site}|${ym}`;
+    const list = months.get(k) ?? [];
+    if (rec) list.push(rec);
+    months.set(k, list);
+  };
+  for (const rec of todo) {
+    addMonth(rec.site, rec.date.slice(0, 7), rec);
+    for (const from of rec.movedFrom ?? []) addMonth(rec.site, from.slice(0, 7));
+  }
+  const file = run.file("statementAj");
+  if (!file?.id && !file?.name) {
+    run.fail("statement", todo, new Error("설정에서 아전 거래명세서(01) 파일을 고르세요."));
+    return;
+  }
+  try {
+    const got = await fetchWorkbook(client, file);
+    run.found("statementAj", got.file);
+    const itemId = got.file.id;
+    if (file.id) moveOwnership(owned, file.id, itemId);
+    const before = unzipXlsx(got.value);
+    const after = cloneFiles(before);
+    const names = workbookSheets(after).map((x) => x.name);
+    const plans: { sheet: string; recs: InspectionRecord[]; owned: SheetOwnership }[] = [];
+    const missing: { sheet: string; month: number }[] = [];
+    for (const [k, group] of months) {
+      const [site, ym] = k.split("|");
+      const [year, month] = ym.split("-").map(Number);
+      const lines = ajeonLines(site, ym, all);
+      const sheet = findAjeonSheet(names, year, month);
+      if (!sheet) {
+        if (!lines.length) {
+          run.mark(group, "statement", "done");
+          continue;
+        }
+        const name = expectedAjeonSheet(names, year, month);
+        missing.push({ sheet: name, month });
+        run.mark(group, "statement", "wait", missingSheetText(name, month));
+        continue;
+      }
+      const res = writeAjeonLines(after, sheet, lines, owned[ownershipKey(itemId, sheet)]);
+      plans.push({ sheet, recs: group, owned: res.owned });
+    }
+    if (plans.length) {
+      await client.refreshToken();
+      const wb = await client.openWorkbook(itemId);
+      try {
+        for (const plan of plans) {
+          const ws = await waitForSheet(wb, plan.sheet, args.sleep);
+          const writes = toRangeWrites(diffSheet(before, after, plan.sheet, plan.sheet));
+          for (const w of writes) await wb.writeFormulas(ws.id, w.address, w.formulas);
+          owned[ownershipKey(itemId, plan.sheet)] = plan.owned;
+          run.mark(plan.recs, "statement", "done");
+        }
+      } finally {
+        await wb.close();
+      }
+    }
+    run.ok("statement", plans.length);
+    if (missing.length && run.report.files.statement.status !== "error") {
+      run.report.files.statement = { ...run.report.files.statement, message: missingSheetsText(missing) };
+    }
+    work.statementAj = after;
+  } catch (error) {
+    run.fail("statement", todo.filter((r) => r.steps?.statement?.status !== "done"), error);
+  }
 }
 
 async function statementStepFor(args: GraphSyncArgs, run: Run, jobs: InspectionRecord[], candidates: InspectionRecord[], all: InspectionRecord[]): Promise<void> {
@@ -1149,7 +1224,7 @@ export function syncPendingDemo(pending: InspectionRecord[], all: InspectionReco
   const at = Date.now();
   for (const rec of pending) {
     // 데모에는 01(아전·승재) 파일이 없다: 아전 군포 명세서는 건너뜀으로 둔다.
-    const skip = statementBookOf(config, rec.site) === "statementAj" ? AJEON_WAIT_TEXT : statementSkipReason(config, rec.site);
+    const skip = statementBookOf(config, rec.site) === "statementAj" ? AJEON_DEMO_TEXT : statementSkipReason(config, rec.site);
     const sheet = missing.get(`${rec.site}|${rec.date.slice(0, 7)}`);
     const statement: FileSteps["statement"] = skip
       ? { status: "skip", message: skip, at }

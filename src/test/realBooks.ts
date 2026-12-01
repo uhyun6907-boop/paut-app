@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { defaultMappings, defaultWeldLengths } from "../domain/mapping";
 import type { AppConfig, DayMeta, InspectionRecord } from "../domain/types";
-import { LIST_GM_FILE } from "../domain/types";
+import { LIST_GM_FILE, STATEMENT_AJ_FILE } from "../domain/types";
 import { parseListWorkbook } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
 import { FakeDrive } from "./fakeGraph";
@@ -14,10 +14,12 @@ export const STMT_ID = "STMT-ITEM";
 /** 군포·마전 리스트: 실제 OneDrive 항목 ID·이름(드라이브 루트) 그대로. */
 export const LIST_GM_ID = LIST_GM_FILE.id;
 export const LIST_GM_NAME = LIST_GM_FILE.name;
+/** 아전 명세서(01, .xlsx): 실제 항목 ID·이름. 내용은 실제 양식을 본뜬 사본(fixtures/real-ajeon-statement.xlsx). */
+export const AJ_ID = STATEMENT_AJ_FILE.id;
 
 const cache = new Map<string, Uint8Array>();
 
-export function fixture(name: "real-list.xlsx" | "real-worklog.xlsx" | "real-statement.xlsx" | "real-list-gunpo-majeon.xlsx"): Uint8Array {
+export function fixture(name: "real-list.xlsx" | "real-worklog.xlsx" | "real-statement.xlsx" | "real-list-gunpo-majeon.xlsx" | "real-ajeon-statement.xlsx"): Uint8Array {
   if (!cache.has(name)) cache.set(name, new Uint8Array(readFileSync(new URL(`../excel/fixtures/${name}`, import.meta.url))));
   return cache.get(name)!;
 }
@@ -33,6 +35,7 @@ export function realDrive(opts: { novSheet?: boolean } = {}): FakeDrive {
   drive.put(ILJI_ID, "PAUT 근무일지.xlsx", fixture("real-worklog.xlsx"));
   drive.put(STMT_ID, "02_PAUT 거래명세서 (지성, 드림).xlsx", fixture("real-statement.xlsx"));
   drive.put(LIST_GM_ID, LIST_GM_NAME, fixture("real-list-gunpo-majeon.xlsx"));
+  drive.put(AJ_ID, STATEMENT_AJ_FILE.name, fixture("real-ajeon-statement.xlsx"));
   if (opts.novSheet !== false) userCreatesMonthSheet(drive.files(STMT_ID), "드림합정", 2026, 11);
   return drive;
 }

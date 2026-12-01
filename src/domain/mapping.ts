@@ -101,7 +101,7 @@ export function defaultMappings(): SiteMapping[] {
       prefixConfirmed: false,
       unitPrice: null,
       priceConfirmed: false,
-      priceNote: "명세서는 '01_PAUT 거래명세서 (아전, 승재)' 파일의 아전 시트. 시트 이름 앞부분·단가는 그 파일의 최근 아전 시트에서 읽습니다. 작업일지는 '아전 군포' 열.",
+      priceNote: "명세서는 '01_PAUT 거래명세서 (아전)' 파일의 '아전 군포 YYMM' 시트(하루·관경마다 개소 수 × 183,600원). 손으로 적은 줄은 그대로 둡니다. 작업일지는 '아전 군포' 열.",
     },
   ];
 }

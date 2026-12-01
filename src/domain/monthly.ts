@@ -10,7 +10,7 @@ import { defaultMappings, isRemovedSite, mappingFor } from "./mapping";
 import { diameterNumber } from "./size";
 import type { AppConfig, InspectionRecord } from "./types";
 
-/** 01_PAUT 거래명세서 (아전, 승재) 아전 군포 시트의 개소당 단가(관경 A → 원). */
+/** 01_PAUT 거래명세서 (아전) 아전 군포 시트의 개소당 단가(관경 A → 원). */
 export const AJEON_POINT_PRICE: Record<string, number> = { "750": 183600 };
 
 export interface MonthLine {

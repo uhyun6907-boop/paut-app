@@ -29,10 +29,10 @@ export const LIST_BOOK_LABEL: Record<ListBookKind, string> = {
 };
 
 /** 군포·마전 리스트(OneDrive 드라이브 루트). 설정에서 다른 파일을 고르면 그 값이 우선. */
-/** 아전·승재 거래명세서. 아전 군포 PA 의 명세서는 이 파일에 쓴다. 설정에서 고르지 않았으면 이 이름으로 OneDrive 에서 찾는다. */
+/** 아전 거래명세서(01, .xlsx). 아전 군포 PA 의 명세서는 이 파일에 쓴다. 설정에서 .xlsx 를 고르지 않았으면 이 파일. */
 export const STATEMENT_AJ_FILE = {
-  id: "",
-  name: "01_PAUT 거래명세서 (아전, 승재).xlsx",
+  id: "73DF94A06E5230E0!sae0729551b7b46248f894aa660cba409",
+  name: "01_PAUT 거래명세서 (아전).xlsx",
 } as const;
 
 export const LIST_GM_FILE = {
