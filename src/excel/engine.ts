@@ -695,6 +695,26 @@ async function listBookStep(
         for (let i = group.length - 1; i >= 0; i--) if (dupIds.has(group[i].id)) group.splice(i, 1);
         for (const id of dupIds) byId.delete(id);
       }
+      // Y(앱 ID)만 남고 라인·포인트가 지워진 줄 = 사람이 엑셀에서 그 기록 줄을 지운 것(11/17 아전 군포 47~52행).
+      // 그 기록은 다시 쓰지 않고(다시 쓰면 줄이 늘어 명세서가 부풀려짐) 이 기기에서도 지운다.
+      const erased = new Set<string>();
+      colY.forEach((row, i) => {
+        const v = row?.[0];
+        if (typeof v === "string" && v.trim() && !hasLine(i)) erased.add(v.trim());
+      });
+      for (const id of byId.keys()) erased.delete(id);
+      if (erased.size) {
+        const gone = [...group, ...(verifyBySheet.get(sheetName) ?? [])].filter((r) => erased.has(r.id) && !r.deleted);
+        for (const r of gone) {
+          check.pulled.push({ id: r.id, patch: { deleted: true, sync: "synced", syncError: undefined } });
+          r.deleted = true;
+          run.mark([r], "list", "done");
+          remaining.delete(r);
+        }
+        for (let i = group.length - 1; i >= 0; i--) if (erased.has(group[i].id)) group.splice(i, 1);
+        const v = verifyBySheet.get(sheetName);
+        if (v) verifyBySheet.set(sheetName, v.filter((r) => !erased.has(r.id)));
+      }
       const plain = new Map<string, number[]>();
       colF.forEach((row, i) => {
         const y = colY[i]?.[0];

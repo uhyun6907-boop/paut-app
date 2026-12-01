@@ -516,4 +516,26 @@ describe("Y(앱 ID)만 남은 줄(실제: 아전 군포 52~57행, 지성 군포 
     const s08 = [...cells(d.files(LIST_GM_ID), "아전 군포 PA").values()].find((c) => c.col === "Y" && c.v === next.id)!;
     expect(s08.row).toBe(lastRow + 4);
   });
+
+  it("엑셀에서 내용만 지우고 Y 만 남은 기록(실제 11/17 아전 47~52행)은 다시 쓰지 않고 이 기기에서도 지운다(줄이 다시 늘던 문제)", async () => {
+    const d = realDrive();
+    const day = { date: "2026-11-17", line: "GP-002-750A" };
+    const first = [aj("S07", PASS, day), aj("R07", PASS, day), aj("R08", PASS, day)];
+    await sync(d, { jobs: first, all: first });
+    const sheet = workbookSheets(d.files(LIST_GM_ID)).find((s) => s.name === "아전 군포 PA")!;
+    const rowOf = (id: string) => [...cells(d.files(LIST_GM_ID), "아전 군포 PA").values()].find((c) => c.col === "Y" && c.v === id)!.row;
+    // 사람이 R08 줄의 내용만 지움(Y 는 남음)
+    let xml = readSheet(d.files(LIST_GM_ID), "아전 군포 PA").xml;
+    const r08 = rowOf(first[2].id);
+    for (const col of "ABCDEFGHIJKLMNOPQRSTUVWX") xml = setCell(xml, `${col}${r08}`, { kind: "empty" });
+    setXml(d.files(LIST_GM_ID), sheet.path, xml);
+    const before = appRows(d.files(LIST_GM_ID)).length;
+    // 앱은 R08 을 고친 것으로 보고 다시 보냄(jobs) + 나머지는 백필
+    const sent = first.map((r) => ({ ...r, sync: "synced" as const, steps: { list: { status: "done" as const }, ilji: { status: "done" as const }, statement: { status: "done" as const } } }));
+    const again = { ...sent[2], sync: "pending" as const, steps: undefined };
+    const out = await sync(d, { jobs: [again], all: [sent[0], sent[1], again], backfill: true });
+    expect(out.pulled).toContainEqual({ id: again.id, patch: { deleted: true, sync: "synced", syncError: undefined } });
+    expect(appRows(d.files(LIST_GM_ID)).length).toBe(before);
+    expect(appRows(d.files(LIST_GM_ID)).filter((r) => r.date === "2026-11-17" && r.point === "R08")).toHaveLength(0);
+  });
 });
