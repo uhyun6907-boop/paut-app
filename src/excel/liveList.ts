@@ -416,7 +416,9 @@ export function duplicateAppRows(rows: { row: number; cells: { col: string; valu
   const byId = new Map<string, number[]>();
   for (const row of rows) {
     const id = String(row.cells.find((c) => c.col === "Y")?.value ?? "").trim();
-    if (id) byId.set(id, [...(byId.get(id) ?? []), row.row]);
+    // 라인(F) 없이 Y 만 남은 줄은 앱 기록 줄이 아니다(동기화도 무시한다).
+    const line = String(row.cells.find((c) => c.col === "F")?.value ?? "").trim();
+    if (id && line) byId.set(id, [...(byId.get(id) ?? []), row.row]);
   }
   return [...byId].filter(([, r]) => r.length > 1).map(([id, r]) => ({ id, rows: r }));
 }

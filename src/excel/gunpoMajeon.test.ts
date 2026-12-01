@@ -491,3 +491,30 @@ describe("엑셀에서 지운 앱 줄(실제: 11/17 아전 군포 중복 S06·R1
     expect(after.filter((r) => r.date === "2026-11-18" && r.point === "S01")).toHaveLength(1);
   });
 });
+
+describe("Y(앱 ID)만 남은 줄(실제: 아전 군포 52~57행, 지성 군포 183~199행)", () => {
+  it("앱 기록 줄로 보지 않고(중복 대기 없음), 새 줄은 그 아래에 써서 반영 실패가 나지 않는다", async () => {
+    const d = realDrive();
+    const day = { date: "2026-11-17", line: "GP-002-750A" };
+    const first = [aj("S07", PASS, day), aj("R07", PASS, day)];
+    await sync(d, { jobs: first, all: first });
+    const sheet = workbookSheets(d.files(LIST_GM_ID)).find((s) => s.name === "아전 군포 PA")!;
+    const ys = [...cells(d.files(LIST_GM_ID), "아전 군포 PA").values()].filter((c) => c.col === "Y" && c.v);
+    const lastRow = Math.max(...ys.map((c) => c.row));
+    // 마지막 줄 바로 아래 3줄에 Y 만 남김: 하나는 살아 있는 기록(S07)의 ID, 둘은 모르는 ID
+    let xml = readSheet(d.files(LIST_GM_ID), "아전 군포 PA").xml;
+    xml = setCell(xml, `Y${lastRow + 1}`, { kind: "inline", text: first[0].id });
+    xml = setCell(xml, `Y${lastRow + 2}`, { kind: "inline", text: "orphan-1" });
+    xml = setCell(xml, `Y${lastRow + 3}`, { kind: "inline", text: "orphan-2" });
+    setXml(d.files(LIST_GM_ID), sheet.path, xml);
+
+    const sent = first.map((r) => ({ ...r, sync: "synced" as const, steps: { list: { status: "done" as const }, ilji: { status: "done" as const }, statement: { status: "done" as const } } }));
+    const next = aj("S08", PASS, day);
+    const out = await sync(d, { jobs: [next], all: [...sent, next], backfill: true });
+    expect(out.report.files.list.status).toBe("ok");
+    expect(out.steps.get(next.id)?.list?.status).toBe("done");
+    expect(out.steps.get(sent[0].id)?.list?.status).not.toBe("wait");
+    const s08 = [...cells(d.files(LIST_GM_ID), "아전 군포 PA").values()].find((c) => c.col === "Y" && c.v === next.id)!;
+    expect(s08.row).toBe(lastRow + 4);
+  });
+});

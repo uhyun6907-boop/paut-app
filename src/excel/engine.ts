@@ -645,9 +645,18 @@ async function listBookStep(
         return max + 1;
       };
       let last = 5;
-      colF.forEach((row, i) => {
+      const hasLine = (i: number) => {
+        const v = colF[i]?.[0];
+        return v !== null && v !== undefined && String(v).trim() !== "";
+      };
+      colF.forEach((_, i) => {
+        if (hasLine(i)) last = 6 + i;
+      });
+      // 라인·포인트 없이 Y(앱 ID)만 남은 줄(엑셀에서 내용만 지우고 남은 흔적): 앱 기록으로 보지 않고,
+      // 새 줄은 그 아래에 붙인다(그 자리가 비어 있지 않아 「덮어쓰기 방지」로 멈추던 반영 실패).
+      colY.forEach((row, i) => {
         const v = row?.[0];
-        if (v !== null && v !== undefined && String(v).trim() !== "") last = 6 + i;
+        if (typeof v === "string" && v.trim() && !hasLine(i)) last = Math.max(last, 6 + i);
       });
       const lastBefore = last;
       // 읽기 검증: 이 기기가 이 시트에 이미 있다고 아는 행(엑셀에서 읽어 온 행·보낸 앱 행)이 있는데
@@ -663,7 +672,7 @@ async function listBookStep(
       const rowsById = new Map<string, number[]>();
       colY.forEach((row, i) => {
         const v = row?.[0];
-        if (typeof v !== "string" || !v.trim()) return;
+        if (typeof v !== "string" || !v.trim() || !hasLine(i)) return;
         byId.set(v.trim(), 6 + i);
         rowsById.set(v.trim(), [...(rowsById.get(v.trim()) ?? []), 6 + i]);
       });
