@@ -233,35 +233,71 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate): number {
   const located = locateDay(snaps, update.date);
   const groups = update.groups.filter((g) => g.count > 0);
   if (!groups.length && !located.block.length) return -1;
-  const rows = [...located.block];
-  while (rows.length < groups.length && located.blanks.length) {
+
+  // 같은 날 다른 사람이 따로 저장한 현장은 그 사람 줄(검사자·근무시간이 적힌 줄)에 따로 쓴다(실제 작업일지 488·489행처럼).
+  // 그날 묶음 안에서 검사자가 적힌 줄마다 '조'가 시작된다. 이 현장의 검사자와 같은 조를 찾고, 없으면 새 조 줄을 만든다.
+  const key = (a?: string, b?: string) => `${singleInspectorName(a ?? "").replace(/\s+/g, "")}/${singleInspectorName(b ?? "").replace(/\s+/g, "")}`;
+  const crews: RowSnap[][] = [];
+  located.block.forEach((snap, i) => {
+    const named = !!singleInspectorName(snap.values.get(staff.insp1) || "");
+    if (i === 0 || named) crews.push([snap]);
+    else crews[crews.length - 1].push(snap);
+  });
+  const ownCols = new Set([pair.diaCol, pair.countCol]);
+  const othersIn = (crew: RowSnap[]) => crew.some((snap) => [...snap.values].some(([col, v]) => col >= "D" && col <= "O" && !ownCols.has(col) && v));
+  let crew: RowSnap[] = located.block;
+  let newCrew = false;
+  if (update.insp1 !== undefined && singleInspectorName(update.insp1) && crews.length) {
+    const want = key(update.insp1, update.insp2);
+    const crewKey = (c: RowSnap[]) => key(c[0].values.get(staff.insp1), c[0].values.get(staff.insp2));
+    const same = crews.find((c) => crewKey(c) === want);
+    const mine = crews.find((c) => c.some((snap) => snap.values.get(pair.diaCol) || snap.values.get(pair.countCol)));
+    const free = crews.find((c) => !othersIn(c));
+    if (same) crew = same;
+    else if (mine && !othersIn(mine)) crew = mine;
+    else if (free) crew = free;
+    else if (located.blanks.length) {
+      crew = [];
+      newCrew = true;
+    } else crew = located.block;
+  }
+  const lastCrew = crews[crews.length - 1];
+  const rows = [...crew];
+  const canExtend = newCrew || crew === located.block || crew === lastCrew;
+  while (rows.length < Math.max(groups.length, newCrew ? 1 : 0) && canExtend && located.blanks.length) {
     rows.push(located.blanks.shift()!);
   }
   if (!rows.length) throw new Error("작업일지에 빈 행이 없습니다.");
 
   let next = xml;
-  const primary = rows[0];
+  for (const snap of located.block) {
+    if (rows.includes(snap)) continue;
+    if (snap.values.get(pair.diaCol)) next = setCell(next, pair.diaCol + snap.row, { kind: "empty" });
+    if (snap.values.get(pair.countCol)) next = setCell(next, pair.countCol + snap.row, { kind: "empty" });
+  }
+  const primary = located.block[0] ?? rows[0];
+  const staffRow = rows[0];
   const isNew = primary.date !== update.date;
   if (isNew) {
     next = setCell(next, "B" + primary.row, { kind: "number", n: isoToExcelSerial(update.date) });
     next = setCell(next, "C" + primary.row, { kind: "inline", text: update.dayType || defaultDayType(update.date) });
-  } else if (update.dayType) {
+  } else if (update.dayType && staffRow === primary) {
     next = setCell(next, "C" + primary.row, { kind: "inline", text: update.dayType });
   }
   if (update.insp1 !== undefined) {
     const lead = singleInspectorName(update.insp1);
-    if (lead) next = setCell(next, staff.insp1 + primary.row, { kind: "inline", text: lead });
+    if (lead) next = setCell(next, staff.insp1 + staffRow.row, { kind: "inline", text: lead });
   }
   if (update.insp2 !== undefined) {
     const second = singleInspectorName(update.insp2);
-    next = setCell(next, staff.insp2 + primary.row, second ? { kind: "inline", text: second } : { kind: "empty" });
+    next = setCell(next, staff.insp2 + staffRow.row, second ? { kind: "inline", text: second } : { kind: "empty" });
   }
-  if (update.timeStart !== undefined) next = setCell(next, staff.start + primary.row, timeCell(update.timeStart));
-  if (update.timeEnd !== undefined) next = setCell(next, staff.end + primary.row, timeCell(update.timeEnd));
+  if (update.timeStart !== undefined) next = setCell(next, staff.start + staffRow.row, timeCell(update.timeStart));
+  if (update.timeEnd !== undefined) next = setCell(next, staff.end + staffRow.row, timeCell(update.timeEnd));
 
   rows.forEach((snap, i) => {
     const g = groups[i];
-    if (i > 0) {
+    if (snap !== primary) {
       next = setCell(next, "A" + snap.row, { kind: "empty" });
       next = setCell(next, "B" + snap.row, { kind: "empty" });
       next = setCell(next, "C" + snap.row, { kind: "empty" });
@@ -280,9 +316,9 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate): number {
       .slice(rows.length)
       .map((g) => `${g.diameter}×${g.count}`)
       .join(", ");
-    const prev = cellText(cells, "U", primary.row);
+    const prev = cellText(cells, "U", staffRow.row);
     const note = prev && !prev.includes("추가 ") ? `${prev} / 추가 ${extra}` : `추가 ${extra}`;
-    next = setCell(next, "U" + primary.row, { kind: "inline", text: note });
+    next = setCell(next, "U" + staffRow.row, { kind: "inline", text: note });
   }
 
   setXml(files, info.path, next);

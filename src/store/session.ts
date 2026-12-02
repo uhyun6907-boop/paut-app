@@ -635,8 +635,19 @@ function forgetLegacyUnsaved(): void {
   } catch { /* 저장소 접근 불가 */ }
 }
 
+/** 그날 그 현장에 저장한 검사자·시간(현장별 값이 먼저, 없으면 그날 값). */
+export function savedStaff(meta: DayMeta, date: string, site?: string): DayStaff | undefined {
+  return (site ? meta.siteStaff?.[`${date}|${site}`] : undefined) ?? meta.dayStaff?.[date];
+}
+
+function withSiteStaff(meta: DayMeta, date: string, sites: Iterable<string>, staff: DayStaff): Record<string, DayStaff> {
+  const out = { ...(meta.siteStaff ?? {}) };
+  for (const site of sites) if (site) out[`${date}|${site}`] = { ...staff };
+  return out;
+}
+
 function staffChanged(meta: DayMeta): boolean {
-  const saved = meta.dayStaff?.[meta.workDate];
+  const saved = savedStaff(meta, meta.workDate, meta.lastSite);
   if (!saved) return false;
   return saved.insp1 !== meta.insp1 || saved.insp2 !== meta.insp2 || saved.dayType !== meta.dayType || saved.timeStart !== meta.timeStart || saved.timeEnd !== meta.timeEnd;
 }
@@ -699,7 +710,7 @@ async function commitDayNow(): Promise<void> {
     } else if (rec.lastSaved) undoItems.push({ id: rec.id, kind: "changed", before: structuredClone(rec.lastSaved) });
     else if (!wasSent(rec)) undoItems.push({ id: rec.id, kind: "added" });
   }
-  const prevStaff = state.meta.dayStaff?.[workDate] ?? null;
+  const prevStaff = savedStaff(state.meta, workDate, lastSite) ?? null;
   for (const rec of toCommit) {
     if (rec.result === "없음") {
       rec.sync = "synced";
@@ -715,18 +726,18 @@ async function commitDayNow(): Promise<void> {
     }
   }
   // 그날 검사자·근무시간을 날짜별로 남긴다. 나중에 다시 보내도 오늘 값이 아니라 그날 값이 들어간다.
+  const nowStaff: DayStaff = {
+    dayType: state.meta.dayType,
+    insp1: state.meta.insp1,
+    insp2: state.meta.insp2,
+    timeStart: state.meta.timeStart,
+    timeEnd: state.meta.timeEnd,
+  };
   state.meta = {
     ...state.meta,
-    dayStaff: {
-      ...(state.meta.dayStaff ?? {}),
-      [workDate]: {
-        dayType: state.meta.dayType,
-        insp1: state.meta.insp1,
-        insp2: state.meta.insp2,
-        timeStart: state.meta.timeStart,
-        timeEnd: state.meta.timeEnd,
-      },
-    },
+    dayStaff: { ...(state.meta.dayStaff ?? {}), [workDate]: nowStaff },
+    // 이번에 저장한 현장만 이 검사자·시간. 같은 날 다른 현장을 다른 사람으로 저장해 둔 값은 그대로(작업일지에 다른 줄).
+    siteStaff: withSiteStaff(state.meta, workDate, sites, nowStaff),
     draftBaseline: baselineOf(state.meta, sites),
     lastCommit: undefined,
   };
@@ -744,7 +755,7 @@ async function commitDayNow(): Promise<void> {
   const commit: LastCommit = {
     at: Math.max(Date.now(), lastAt + 1),
     items: undoItems,
-    dayStaff: metaDirty ? { date: workDate, prev: structuredClone(prevStaff), after: structuredClone(state.meta.dayStaff?.[workDate]) } : undefined,
+    dayStaff: metaDirty ? { date: workDate, prev: structuredClone(prevStaff), after: structuredClone(savedStaff(state.meta, workDate, commitSites[0] ?? lastSite)) } : undefined,
     date: workDate,
     sites: commitSites.length ? commitSites : [lastSite],
   };
@@ -1271,6 +1282,21 @@ function addReinspectDraft(parentId: string, point: string, scope: Scope): void 
   if (list.some((card) => card.reinspectOf === parentId)) return;
   const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point, reinspectOf: parentId }] };
   state.meta = { ...state.meta, draftCards };
+}
+
+/** 지운 기록 자리에 회색(미입력) 카드를 다시 둔다. 이미 같은 포인트 카드가 있으면 그대로. 미저장으로 세지 않게 기준도 맞춘다. */
+function restoreGreyCard(rec: InspectionRecord): void {
+  const parsed = parsePoint(rec.point);
+  if (!parsed) return;
+  const key = `${rec.site}||${rec.line}||${parsed.prefix}`;
+  const list = state.meta.draftCards?.[key] ?? [];
+  if (list.some((card) => pointId(card.point) === pointId(rec.point))) return;
+  const live = state.records.some((r) => !r.deleted && r.id !== rec.id && r.site === rec.site && r.line === rec.line && pointId(r.point) === pointId(rec.point));
+  if (live) return;
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rec.point }] };
+  state.meta = { ...state.meta, draftCards };
+  const base = state.meta.draftBaseline?.[rec.site];
+  if (base) state.meta = { ...state.meta, draftBaseline: { ...state.meta.draftBaseline, [rec.site]: { ...base, [key]: structuredClone(draftCards[key]) } } };
 }
 
 function dropReinspectOf(parentId: string): void {
@@ -1822,10 +1848,18 @@ export function editSavedRecords(edits: SavedEdit[], dayStaff?: { date: string; 
       const logType = workLogByDate()[date]?.dayType;
       const dayType: DayStaff["dayType"] =
         prev?.dayType ?? (date === state.meta.workDate ? state.meta.dayType : logType === "평일" || logType === "공휴일" ? logType : defaultDayType(date));
+      const editSites = new Set<string>();
+      for (const e of edits) {
+        const r = state.records.find((x) => x.id === e.id);
+        if (r) editSites.add(r.site);
+        if (e.site) editSites.add(e.site);
+        if (e.add) editSites.add(e.add.site);
+      }
       state.meta = {
         ...state.meta,
-        ...(date === state.meta.workDate ? staff : {}),
+        ...(date === state.meta.workDate && (!editSites.size || editSites.has(state.meta.lastSite)) ? staff : {}),
         dayStaff: { ...(state.meta.dayStaff ?? {}), [date]: { dayType, ...staff } },
+        siteStaff: withSiteStaff(state.meta, date, editSites, { dayType, ...staff }),
       };
     }
     for (const edit of edits) {
@@ -2017,6 +2051,8 @@ export function undoCommit(at: number): Promise<number> {
         markDeleted(rec);
         queueLocal(rec);
         dropReinspectOf(rec.id);
+        // 입력 화면의 그 자리는 회색(미입력) 카드로 남긴다(카드가 통째로 사라지지 않게).
+        restoreGreyCard(rec);
       } else if (item.before) {
         const before = item.before;
         if (before.date !== rec.date) redate(rec, before.date);
@@ -2037,10 +2073,16 @@ export function undoCommit(at: number): Promise<number> {
     }
     let dayStaff = state.meta.dayStaff;
     let staffBack: Partial<DayMeta> = {};
-    const staffNow = last.dayStaff ? dayStaff?.[last.dayStaff.date] : undefined;
+    let siteStaff = state.meta.siteStaff;
+    const staffNow = last.dayStaff ? savedStaff(state.meta, last.dayStaff.date, last.sites?.[0]) : undefined;
     if (last.dayStaff && (!last.dayStaff.after || JSON.stringify(staffNow) === JSON.stringify(last.dayStaff.after))) {
       const { date, prev } = last.dayStaff;
       dayStaff = { ...(dayStaff ?? {}) };
+      siteStaff = { ...(siteStaff ?? {}) };
+      for (const site of last.sites ?? []) {
+        if (prev) siteStaff[`${date}|${site}`] = prev;
+        else delete siteStaff[`${date}|${site}`];
+      }
       if (prev) dayStaff[date] = prev;
       else delete dayStaff[date];
       if (prev && date === state.meta.workDate) staffBack = { dayType: prev.dayType, insp1: prev.insp1, insp2: prev.insp2, timeStart: prev.timeStart, timeEnd: prev.timeEnd };
@@ -2054,7 +2096,7 @@ export function undoCommit(at: number): Promise<number> {
     const done = { ...last, undoneAt: Date.now() };
     const commits = commitHistory(state.meta).map((c) => (c.at === at ? done : c));
     const lastCommit = state.meta.lastCommit?.at === at ? undefined : state.meta.lastCommit;
-    state.meta = { ...state.meta, ...staffBack, dayStaff, lastCommit, commits };
+    state.meta = { ...state.meta, ...staffBack, dayStaff, siteStaff, lastCommit, commits };
     patch({ records: [...state.records], meta: state.meta });
     await persistRecords();
     await persistMeta();
@@ -2132,7 +2174,7 @@ export async function updateMeta(partial: Partial<DayMeta>): Promise<void> {
   const next = { ...state.meta, ...partial, insp2ByDate: byDate };
   if (partial.workDate && partial.workDate !== state.meta.workDate) {
     byDate[state.meta.workDate] = state.meta.insp2;
-    const saved = state.meta.dayStaff?.[partial.workDate];
+    const saved = savedStaff(state.meta, partial.workDate, next.lastSite);
     if (partial.insp1 === undefined && partial.insp2 === undefined) {
       if (saved) {
         next.insp1 = saved.insp1;
@@ -2202,7 +2244,10 @@ export function keepStaleWorkDate(): Promise<void> {
 
 export async function selectSite(site: string): Promise<void> {
   const latest = latestLine(state.records.filter((rec) => !rec.deleted && rec.site === site));
-  await updateMeta({ lastSite: site, activeLine: latest });
+  // 그날 그 현장에 따로 저장한 검사자·시간이 있으면 그 값으로(다른 현장 사람 이름으로 바뀌지 않게).
+  const own = state.meta.siteStaff?.[`${state.meta.workDate}|${site}`];
+  const staff = own && !state.records.some((r) => r.sync === "local") ? { insp1: own.insp1, insp2: own.insp2, timeStart: own.timeStart, timeEnd: own.timeEnd, dayType: own.dayType } : {};
+  await updateMeta({ lastSite: site, activeLine: latest, ...staff });
 }
 
 export async function addSite(name: string): Promise<void> {
@@ -2467,9 +2512,9 @@ export function applyListRowMove(table: Pick<LiveTable, "book" | "sheetName">, l
 export type StaffEdit = Pick<DayStaff, "insp1" | "insp2" | "timeStart" | "timeEnd">;
 
 /** 그날 검사자·검사(근무)시간: 저장 때 남긴 값 → 오늘이면 지금 값 → 기기의 작업일지 사본 → 빈 값. */
-export function dayStaffOn(date: string): StaffEdit {
+export function dayStaffOn(date: string, site?: string): StaffEdit {
   const { meta } = state;
-  const saved = meta.dayStaff?.[date];
+  const saved = savedStaff(meta, date, site);
   if (saved) return { insp1: saved.insp1, insp2: saved.insp2, timeStart: saved.timeStart, timeEnd: saved.timeEnd };
   if (date === meta.workDate) return { insp1: meta.insp1, insp2: meta.insp2, timeStart: meta.timeStart, timeEnd: meta.timeEnd };
   const log = workLogByDate()[date];
@@ -2500,10 +2545,12 @@ export function setDayStaff(date: string, staff: StaffEdit, recordIds: string[])
     const logType = workLogByDate()[date]?.dayType;
     const dayType: DayStaff["dayType"] =
       prev?.dayType ?? (date === state.meta.workDate ? state.meta.dayType : logType === "평일" || logType === "공휴일" ? logType : defaultDayType(date));
+    const carrierSites = new Set(carriers.map((r) => r.site));
     state.meta = {
       ...state.meta,
-      ...(date === state.meta.workDate ? staff : {}),
+      ...(date === state.meta.workDate && carrierSites.has(state.meta.lastSite) ? staff : {}),
       dayStaff: { ...(state.meta.dayStaff ?? {}), [date]: { dayType, ...staff } },
+      siteStaff: withSiteStaff(state.meta, date, carrierSites, { dayType, ...staff }),
     };
     patch({ meta: state.meta, records: [...state.records] });
     await persistMeta();
@@ -2560,7 +2607,8 @@ export function adoptIljiDays(rows: (StaffEdit & { date: string; dayType: string
       changed += 1;
     }
     if (!changed) return 0;
-    state.meta = { ...state.meta, ...(workDay ?? {}), dayStaff };
+    const ownToday = state.meta.siteStaff?.[`${state.meta.workDate}|${state.meta.lastSite}`];
+    state.meta = { ...state.meta, ...(workDay && !ownToday ? workDay : {}), dayStaff };
     patch({ meta: state.meta });
     await persistMeta();
     return changed;

@@ -180,8 +180,8 @@ function toWrite(rec: InspectionRecord): ListWrite {
 }
 
 /** 그날 작업일지에 쓸 검사자·근무시간. 저장 때 남긴 값 → 오늘이면 지금 값 → 모르면 비움/유지. */
-export function staffFor(meta: DayMeta, date: string): Partial<DayStaff> {
-  const saved = meta.dayStaff?.[date];
+export function staffFor(meta: DayMeta, date: string, site?: string): Partial<DayStaff> {
+  const saved = (site ? meta.siteStaff?.[`${date}|${site}`] : undefined) ?? meta.dayStaff?.[date];
   if (saved) return saved;
   if (date === meta.workDate) {
     return { dayType: meta.dayType, insp1: meta.insp1, insp2: meta.insp2, timeStart: meta.timeStart, timeEnd: meta.timeEnd };
@@ -205,7 +205,7 @@ export function iljiPlan(site: string, date: string, records: InspectionRecord[]
 /** staff=false: 날짜를 옮겨 옛 날짜의 개수만 다시 쓸 때. 그날 검사자·시간은 건드리지 않는다. */
 function applyDayIlji(files: ZipFiles, site: string, date: string, records: InspectionRecord[], config: AppConfig, meta: DayMeta, staff = true): void {
   const plan = iljiPlan(site, date, records, config);
-  applyIljiDay(files, { date, column: plan.column, groups: plan.groups, ...(staff ? staffFor(meta, date) : {}) });
+  applyIljiDay(files, { date, column: plan.column, groups: plan.groups, ...(staff ? staffFor(meta, date, site) : {}) });
 }
 
 /** 같은 시트에 있는 리스트 기록(같은 파일·같은 시트). */

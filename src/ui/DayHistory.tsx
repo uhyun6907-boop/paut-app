@@ -60,7 +60,7 @@ function byPoint(a: InspectionRecord, b: InspectionRecord): number {
 
 /** 그날 한 현장의 기록을 고치는 칸. 저장을 누르면 확인을 받고 바뀐 것만 보낸다. */
 function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: string; recs: InspectionRecord[]; sites: string[]; onDone: (note: string) => void }) {
-  const staff0 = useMemo(() => dayStaffOn(date), [date]);
+  const staff0 = useMemo(() => dayStaffOn(date, site), [date, site]);
   const [newDate, setNewDate] = useState(date);
   const [staff, setStaff] = useState<StaffEdit>(staff0);
   const [busy, setBusy] = useState(false);
