@@ -201,8 +201,8 @@ describe("일지 탭 · 「수정」", () => {
 describe("5번 탭 · 참고", () => {
   it("참고(관경·스캔·스케줄표)는 5번째 탭이고 일지 탭에는 없다", () => {
     const bar = renderToStaticMarkup(createElement(TabBar, { tab: "ref", onTab: () => undefined }));
-    expect([...bar.matchAll(/<button/g)]).toHaveLength(5);
-    expect(bar).toMatch(/<button[^>]*class="on"[^>]*><span>⌗<\/span>참고<\/button><\/nav>$/);
+    expect([...bar.matchAll(/<button/g)]).toHaveLength(6);
+    expect(bar).toMatch(/<button[^>]*class="on"[^>]*><span>⌗<\/span>참고<\/button><button/);
     const ref = renderToStaticMarkup(createElement(RefScreen));
     expect(ref).toContain("외경/스캔");
     expect(ref).toContain("이중보온관");

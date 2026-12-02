@@ -179,7 +179,7 @@ describe("리스트 탭 · OneDrive 검사리스트 바로 보기·고치기", (
     const app = readFileSync(new URL("../ui/App.tsx", import.meta.url), "utf8");
     const tabbar = app.slice(app.indexOf('<nav className="tabbar">'), app.indexOf("</nav>"));
     const labels = [...tabbar.matchAll(/<\/span>([^<]+)<\/button>/g)].map((m) => m[1]);
-    expect(labels).toEqual(["입력", "일지", "리스트", "명세서", "참고"]);
+    expect(labels).toEqual(["입력", "일지", "리스트", "명세서", "참고", "저장"]);
     expect(app).toContain('{tab === "log" && <ExcelScreen part="log" />}');
     expect(app).toMatch(/onClick=\{\(\) => setTab\("log"\)\}>작업일지 미리보기<\/button>/);
   });

@@ -559,6 +559,37 @@ describe("방금 저장 되돌리기", () => {
     expect(await s.undoLastCommit()).toBe(0);
   });
 
+  it("저장 기록 탭: 지난 저장(덩어리)을 골라 취소하면 그 저장에서 넣은 것만 지우고, 그 뒤 저장은 그대로", async () => {
+    onDay(2026, 11, 12);
+    seed([...realListRecords()], { workDate: "2026-11-12", lastSite: "드림 합정주공", activeLine: "HJ-M-005-350A", prefix: "S" });
+    const s = await startApp();
+    await s.savePoint(PASS, "S29");
+    await s.settled();
+    await s.commitDay();
+    await s.syncIdle();
+    await s.savePoint(PASS, "S31");
+    await s.settled();
+    await s.commitDay();
+    await s.syncIdle();
+    const hist = s.commitHistory(s.getState().meta);
+    expect(hist).toHaveLength(2);
+    expect(hist[1].sites).toEqual(["드림 합정주공"]);
+    const live = (p: string) => s.getState().records.find((r) => r.point === p && r.date === "2026-11-12" && !r.deleted && r.src === "user");
+    const s29 = live("S29")!;
+    const s31 = live("S31")!;
+    expect(await s.undoCommit(hist[1].at)).toBeGreaterThanOrEqual(1);
+    await s.settled();
+    await s.syncIdle();
+    expect(live("S29")).toBeUndefined();
+    expect(live("S31")).toBeDefined();
+    expect(listIds()).not.toContain(s29.id);
+    expect(listIds()).toContain(s31.id);
+    const after = s.commitHistory(s.getState().meta);
+    expect(after.find((c) => c.at === hist[1].at)?.undoneAt).toBeTruthy();
+    // 같은 덩어리를 두 번 취소하지 않는다
+    expect(await s.undoCommit(hist[1].at)).toBe(0);
+  });
+
   it("검사자·시간만 바꾼 저장도 되돌리면 작업일지 그날 검사자가 원래대로", async () => {
     onDay(2026, 11, 12);
     seed([...realListRecords(), rec("S28", PASS, { sync: "local" })], { workDate: "2026-11-12" });
@@ -797,6 +828,22 @@ describe("카드 길게 눌러 날짜 고치기", () => {
     expect(pyeongtaek.length).toBeLessThanOrEqual(rowsBefore);
     const gm = parseListWorkbook(drive.files(LIST_GM_ID)).flatMap((x) => x.records);
     expect(gm.find((r) => r.id === moved.id)).toMatchObject({ point: "S28", line: "HJ-M-005-350A", date: "2026-11-12" });
+  });
+
+  it("날짜별 기록 덩어리 삭제: 여러 개를 한 번에 지우면 리스트 줄이 비고 작업일지·명세서 개소도 줄어든다", async () => {
+    const today = [rec("S28", PASS), rec("R28", PASS), rec("S29", PASS)];
+    seed([...realListRecords(), ...today]);
+    const s = await startApp();
+    expect(iljiDayRow("2026-11-12")).toMatchObject({ J: "350A", K: "3" });
+    const n = await s.editSavedRecords(today.slice(1).map((r) => ({ id: r.id, delete: true })));
+    expect(n).toBe(2);
+    await s.settled();
+    await s.syncIdle();
+    const listed = parseListWorkbook(drive.files(LIST_ID)).flatMap((x) => x.records);
+    expect(listed.filter((r) => r.date === "2026-11-12" && r.point).map((r) => r.point)).toEqual(["S28"]);
+    expect(iljiDayRow("2026-11-12")).toMatchObject({ J: "350A", K: "1" });
+    expect(stmtRows("드림합정26.11")).toContain("2026-11-12|350A|1");
+    expect(s.getState().records.filter((r) => today.slice(1).some((t) => t.id === r.id) && !r.deleted)).toHaveLength(0);
   });
 
   it("날짜별 기록 수정에서 빠뜨린 불합격을 더하면 리스트에 새 행(불합격)으로 쓰고, 작업일지·명세서 개소는 그대로", async () => {

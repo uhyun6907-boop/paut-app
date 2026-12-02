@@ -5,7 +5,7 @@ import { canonicalPoint, fmtPoint, mirrorPoint, parsePoint } from "../domain/poi
 import { excelRowPatch, normalizeResult, type LiveTable } from "../excel/liveList";
 import { diameterFromLine } from "../domain/size";
 import { monthDay, todayISO } from "../domain/dates";
-import type { AppConfig, DayMeta, DayStaff, DraftCard, LastCommit, DriveFile, FileSteps, InspectionRecord, ListBookKind, ResultKind, SiteMapping, SyncFile, SyncReport } from "../domain/types";
+import type { AppConfig, DayMeta, DayStaff, DraftCard, LastCommit, SavedRecord, DriveFile, FileSteps, InspectionRecord, ListBookKind, ResultKind, SiteMapping, SyncFile, SyncReport } from "../domain/types";
 import { FAIL, PASS, SYNC_FILES, SYNC_FILE_LABEL } from "../domain/types";
 import {
   bootstrapFromSamples,
@@ -728,7 +728,30 @@ async function commitDayNow(): Promise<void> {
       },
     },
     draftBaseline: baselineOf(state.meta, sites),
-    lastCommit: { at: Date.now(), items: undoItems, dayStaff: metaDirty ? { date: workDate, prev: structuredClone(prevStaff) } : undefined },
+    lastCommit: undefined,
+  };
+  // 저장한 뒤 모습(after): 나중에 취소할 때 그 사이 다른 곳에서 고친 기록은 건드리지 않으려고 기억한다.
+  for (const item of undoItems) {
+    const rec = state.records.find((r) => r.id === item.id);
+    if (rec) {
+      const { lastSaved: _, ...after } = rec;
+      item.after = structuredClone(after);
+    }
+  }
+  const commitSites = [...new Set(undoItems.map((i) => state.records.find((r) => r.id === i.id)?.site ?? i.before?.site).filter((x): x is string => !!x))];
+  // 덩어리마다 다른 시각(같은 ms 에 두 번 저장해도 따로 취소할 수 있게).
+  const lastAt = Math.max(0, ...commitHistory(state.meta).map((c) => c.at));
+  const commit: LastCommit = {
+    at: Math.max(Date.now(), lastAt + 1),
+    items: undoItems,
+    dayStaff: metaDirty ? { date: workDate, prev: structuredClone(prevStaff), after: structuredClone(state.meta.dayStaff?.[workDate]) } : undefined,
+    date: workDate,
+    sites: commitSites.length ? commitSites : [lastSite],
+  };
+  state.meta = {
+    ...state.meta,
+    lastCommit: commit,
+    commits: [commit, ...(state.meta.commits ?? []).filter((c) => c.at !== commit.at)].slice(0, COMMIT_HISTORY),
   };
   void persistMeta();
   state.records = state.records.filter((rec) => !(rec.deleted && neverSent(rec)));
@@ -1940,16 +1963,53 @@ export function undoCommitText(meta: DayMeta): string {
  * 돌려준 값: 되돌린 기록 수.
  */
 export function undoLastCommit(): Promise<number> {
+  const last = state.meta.lastCommit;
+  if (!last || !canUndoCommit(state.records, state.meta)) return Promise.resolve(0);
+  return undoCommit(last.at);
+}
+
+/** 저장 기록 탭에 남기는 저장 수. */
+export const COMMIT_HISTORY = 60;
+
+/** 저장 기록(최근 것 먼저). 예전 판이 남긴 lastCommit 만 있으면 그것도 보인다. */
+export function commitHistory(meta: DayMeta): LastCommit[] {
+  const list = [...(meta.commits ?? [])];
+  if (meta.lastCommit && !list.some((c) => c.at === meta.lastCommit!.at)) list.unshift(meta.lastCommit);
+  return list.sort((a, b) => b.at - a.at);
+}
+
+const SAME_KEYS = ["site", "date", "line", "point", "result", "deleted"] as const;
+function sameAs(rec: InspectionRecord, snap: SavedRecord | undefined): boolean {
+  if (!snap) return true;
+  return SAME_KEYS.every((k) => (rec[k] ?? false) === (snap[k] ?? false));
+}
+
+/**
+ * 저장 한 덩어리를 취소해 그 저장 전 모습으로 되돌리고 바로 엑셀에 보낸다(「방금 저장 되돌리기」와 같은 동작, 오래된 저장도 가능).
+ * - 새로 넣은 기록: 지운다(엑셀 리스트는 내용만 비움, 작업일지·명세서 개소도 다시 계산).
+ * - 고친 기록: 저장 전 값으로. 지운 기록: 되살림. 검사자·시간: 저장 전 그날 값으로.
+ * - 그 저장 뒤에 다른 곳(다음 저장·리스트 탭·날짜별 수정)에서 또 바뀐 기록은 건드리지 않고 건너뛴다.
+ * 저장 안 한 편집이 있으면 하지 않는다. 돌려준 값: 되돌린 수와 건너뛴 수.
+ */
+export function undoCommit(at: number): Promise<number> {
   return enqueue(async () => {
-    const last = state.meta.lastCommit;
-    if (!last || !canUndoCommit(state.records, state.meta)) return 0;
+    const last = commitHistory(state.meta).find((c) => c.at === at);
+    if (!last || last.undoneAt) return 0;
+    if (state.records.some((r) => r.sync === "local")) {
+      toast("저장 안 한 입력이 있어요. 먼저 저장하거나 초기화하세요");
+      return 0;
+    }
     let n = 0;
+    let skipped = 0;
     for (const item of last.items) {
       let rec = state.records.find((r) => r.id === item.id);
       if (!rec && item.kind === "deleted" && item.before) {
         // 지움을 이미 다 보내 이 기기에서 치워진 기록: 저장 전 모습으로 다시 만든다(같은 ID — 엑셀에 다시 쓴다).
         rec = { ...structuredClone(item.before), deleted: false };
         state.records = [...state.records, rec];
+      } else if (rec && !sameAs(rec, item.after)) {
+        skipped += 1;
+        continue;
       }
       if (!rec) continue;
       if (item.kind === "added") {
@@ -1977,7 +2037,8 @@ export function undoLastCommit(): Promise<number> {
     }
     let dayStaff = state.meta.dayStaff;
     let staffBack: Partial<DayMeta> = {};
-    if (last.dayStaff) {
+    const staffNow = last.dayStaff ? dayStaff?.[last.dayStaff.date] : undefined;
+    if (last.dayStaff && (!last.dayStaff.after || JSON.stringify(staffNow) === JSON.stringify(last.dayStaff.after))) {
       const { date, prev } = last.dayStaff;
       dayStaff = { ...(dayStaff ?? {}) };
       if (prev) dayStaff[date] = prev;
@@ -1990,11 +2051,14 @@ export function undoLastCommit(): Promise<number> {
         if (rec.steps) rec.steps = { ...rec.steps, ilji: undefined };
       }
     }
-    state.meta = { ...state.meta, ...staffBack, dayStaff, lastCommit: undefined };
+    const done = { ...last, undoneAt: Date.now() };
+    const commits = commitHistory(state.meta).map((c) => (c.at === at ? done : c));
+    const lastCommit = state.meta.lastCommit?.at === at ? undefined : state.meta.lastCommit;
+    state.meta = { ...state.meta, ...staffBack, dayStaff, lastCommit, commits };
     patch({ records: [...state.records], meta: state.meta });
     await persistRecords();
     await persistMeta();
-    toast(`저장 되돌림 · ${n}개`);
+    toast(skipped ? `저장 취소 · ${n}개 되돌림 (그 뒤에 또 고친 ${skipped}개는 그대로)` : `저장 취소 · ${n}개 되돌림`);
     requestSync();
     return n;
   });

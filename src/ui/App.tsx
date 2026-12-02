@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { bindOnline, checkWorkDate, dismissToast, initSession, removeRecord, resetSamples, syncQueue, useSession } from "../store/session";
 import { headerStatus } from "../store/syncStatus";
 import { ExcelScreen } from "./ExcelScreen";
+import { SavesScreen } from "./SavesScreen";
 import { BillScreen } from "./BillScreen";
 import { EntryView } from "./EntryView";
 import { IljiScreen } from "./IljiScreen";
@@ -12,7 +13,7 @@ import { LoginBanner } from "./LoginBanner";
 import { SyncPanel } from "./SyncPanel";
 import { useDrill } from "./drill";
 
-export type Tab = "entry" | "ilji" | "list" | "log" | "bill" | "settings" | "ref";
+export type Tab = "entry" | "ilji" | "list" | "log" | "bill" | "settings" | "ref" | "saves";
 
 /** 5번 탭 「참고」: 관경·스캔·스케줄표(일지 탭에서 옮김). */
 export function TabBar({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
@@ -23,6 +24,7 @@ export function TabBar({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) 
       <button type="button" className={tab === "list" ? "on" : ""} onClick={() => onTab("list")}><span>▤</span>리스트</button>
       <button type="button" className={tab === "bill" ? "on" : ""} onClick={() => onTab("bill")}><span>₩</span>명세서</button>
       <button type="button" className={tab === "ref" ? "on" : ""} onClick={() => onTab("ref")}><span>⌗</span>참고</button>
+      <button type="button" className={tab === "saves" ? "on" : ""} onClick={() => onTab("saves")}><span>↺</span>저장</button>
     </nav>
   );
 }
@@ -127,7 +129,7 @@ export function App() {
         ) : (
           <>
             <div className="ios-title-row">
-              <h1>{tab === "list" ? "리스트" : tab === "log" || tab === "ilji" ? "일지" : tab === "bill" ? "명세서" : tab === "settings" ? "설정" : "참고"}</h1>
+              <h1>{tab === "list" ? "리스트" : tab === "log" || tab === "ilji" ? "일지" : tab === "bill" ? "명세서" : tab === "saves" ? "저장 기록" : tab === "settings" ? "설정" : "참고"}</h1>
               <button className="gear" type="button" aria-label="설정" onClick={() => setTab(tab === "settings" ? "entry" : "settings")}>⚙</button>
             </div>
             <div className="sync-line"><span className={`sync-dot ${dot}`} /> {syncText}</div>
@@ -141,6 +143,7 @@ export function App() {
         {tab === "list" && <ListScreen />}
         {tab === "log" && <ExcelScreen part="log" />}
         {tab === "bill" && <BillScreen />}
+        {tab === "saves" && <SavesScreen />}
         {tab === "ilji" && <IljiScreen />}
         {tab === "ref" && <RefScreen />}
         {tab === "settings" && (

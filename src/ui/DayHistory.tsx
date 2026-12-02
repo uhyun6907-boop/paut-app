@@ -79,6 +79,18 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
   function setLine(i: number, partial: Partial<LineDraft>) {
     setLines(lines.map((l, k) => (k === i ? { ...l, ...partial } : l)));
   }
+  /** 덩어리 삭제: 라인 하나(또는 i 가 없으면 그날 전부)의 기존 포인트를 한 번에 삭제 표시/취소. 새로 더한 칸은 뺀다. */
+  function removeAll(on: boolean, i?: number) {
+    setLines(
+      lines.map((l, k) =>
+        i === undefined || k === i ? { ...l, points: l.points.filter((p) => !(on && p.isNew)).map((p) => (p.isNew ? p : { ...p, remove: on })) } : l,
+      ),
+    );
+  }
+  const existing = lines.flatMap((l) => l.points.filter((p) => !p.isNew));
+  const allMarked = existing.length > 0 && existing.every((p) => p.remove);
+  const markedCount = existing.filter((p) => p.remove).length;
+
   function setPoint(i: number, j: number, partial: Partial<PointDraft>) {
     setLines(lines.map((l, k) => (k === i ? { ...l, points: l.points.map((p, m) => (m === j ? { ...p, ...partial } : p)) } : l)));
   }
@@ -86,6 +98,7 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
   async function save() {
     const edits: SavedEdit[] = [];
     const notes: string[] = [];
+    const delPts: string[] = [];
     if (newDate !== date) notes.push(`날짜 ${date.slice(5)} → ${newDate.slice(5)}`);
     for (const l of lines) {
       const lineChanged = l.newLine.trim() && l.newLine.trim() !== l.line;
@@ -103,7 +116,7 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
         if (!rec) continue;
         if (p.remove) {
           edits.push({ id: p.id, delete: true });
-          notes.push(`${rec.point} 삭제`);
+          delPts.push(rec.point);
           continue;
         }
         const e: SavedEdit = { id: p.id };
@@ -121,10 +134,13 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
         if (Object.keys(e).length > 1) edits.push(e);
       }
     }
+    if (delPts.length) notes.push(`삭제: ${delPts.join(", ")}`);
     const staffChanged = (["insp1", "insp2", "timeStart", "timeEnd"] as const).some((k) => staff[k] !== staff0[k]);
     if (staffChanged) notes.push(`검사자·시간 → ${[staff.insp1, staff.insp2].filter(Boolean).join(" · ") || "없음"} ${staff.timeStart || "-"}–${staff.timeEnd || "-"}`);
     if (!edits.length && !staffChanged) return onDone("바뀐 것이 없습니다.");
-    if (!window.confirm(`이렇게 바꿀까요? 바로 엑셀에 보냅니다.\n\n${notes.join("\n")}`)) return;
+    const dels = edits.filter((e) => e.delete).length;
+    const head = dels ? `${dels}개를 지웁니다(엑셀 리스트·작업일지·명세서에서도 빠짐).\n` : "";
+    if (!window.confirm(`${head}이렇게 바꿀까요? 바로 엑셀에 보냅니다.\n\n${notes.join("\n")}`)) return;
     setBusy(true);
     try {
       let n = 0;
@@ -152,6 +168,12 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
 
   return (
     <div className="day-editor">
+      <div className="de-bulk">
+        <button type="button" className={`btn small${allMarked ? "" : " danger"}`} onClick={() => removeAll(!allMarked)}>
+          {allMarked ? "전부 삭제 취소" : `이날 ${existing.length}개 전부 삭제`}
+        </button>
+        {markedCount > 0 && <span className="de-bulk-note">삭제 표시 {markedCount}개 — 「저장」을 눌러야 지워집니다</span>}
+      </div>
       <label className="de-f wide">
         <span>날짜</span>
         <input className="field-input" type="date" value={newDate} onChange={(e) => setNewDate(e.target.value || date)} />
