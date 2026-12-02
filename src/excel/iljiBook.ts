@@ -26,6 +26,11 @@ export interface IljiUpdate {
   insp2?: string;
   timeStart?: string;
   timeEnd?: string;
+  /**
+   * 이 현장과 같은 「저장」으로 들어간 다른 현장 열(작업일지 열 이름). 주어지면 저장 단위로 줄을 나눈다:
+   * 따로 저장한 현장은 사람이 같아도 다른 줄(날짜·구분이 있는 줄 — 실제 11/25 527·528행). 같이 저장한 현장은 한 줄.
+   */
+  together?: string[];
 }
 
 interface RowSnap {
@@ -265,36 +270,25 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate, inserted?: { a
   const groups = update.groups.filter((g) => g.count > 0);
   if (!groups.length && !located.block.length) return -1;
 
-  // 같은 날 다른 사람이 따로 저장한 현장은 그 사람 줄(검사자·근무시간이 적힌 줄)에 따로 쓴다(실제 작업일지 488·489행처럼).
-  // 그날 묶음 안에서 검사자가 적힌 줄마다 '조'가 시작된다. 이 현장의 검사자와 같은 조를 찾고, 없으면 새 조 줄을 만든다.
+  // 같은 날 따로 저장한 현장은 다른 줄(조)에 쓴다. 그날 묶음 안에서 검사자가 적힌 줄·날짜가 적힌 줄마다 조가 시작된다.
   const key = (a?: string, b?: string) => `${singleInspectorName(a ?? "").replace(/\s+/g, "")}/${singleInspectorName(b ?? "").replace(/\s+/g, "")}`;
   const crews: RowSnap[][] = [];
   located.block.forEach((snap, i) => {
     const named = !!singleInspectorName(snap.values.get(staff.insp1) || "");
-    if (i === 0 || named) crews.push([snap]);
+    if (i === 0 || named || snap.date) crews.push([snap]);
     else crews[crews.length - 1].push(snap);
   });
-  const ownCols = new Set([pair.diaCol, pair.countCol]);
-  const othersIn = (crew: RowSnap[]) => crew.some((snap) => [...snap.values].some(([col, v]) => col >= "D" && col <= "O" && !ownCols.has(col) && v));
+  const has = (c: RowSnap[], p: IljiPair) => c.some((snap) => snap.values.get(p.diaCol) || snap.values.get(p.countCol));
+  const sitesIn = (c: RowSnap[]) => pairs.filter((p) => has(c, p));
+  const mine = crews.find((c) => has(c, pair));
   let crew: RowSnap[] = located.block;
   let newCrew = false;
-  if (update.insp1 === undefined && crews.length > 1) {
-    // 검사자를 모르면 이 현장이 지금 있는 조 줄에 그대로(다른 사람 줄로 옮기지 않음). 없으면 첫 조.
-    crew = crews.find((c) => c.some((snap) => snap.values.get(pair.diaCol) || snap.values.get(pair.countCol))) ?? crews[0];
-  } else if (update.insp1 !== undefined && singleInspectorName(update.insp1) && crews.length) {
-    const want = key(update.insp1, update.insp2);
-    const crewKey = (c: RowSnap[]) => key(c[0].values.get(staff.insp1), c[0].values.get(staff.insp2));
-    const same = crews.find((c) => crewKey(c) === want);
-    const mine = crews.find((c) => c.some((snap) => snap.values.get(pair.diaCol) || snap.values.get(pair.countCol)));
-    const free = crews.find((c) => !othersIn(c));
-    if (same) crew = same;
-    else if (mine && !othersIn(mine)) crew = mine;
-    else if (free) crew = free;
-    else if (located.blanks.length) {
+  const startNew = () => {
+    if (located.blanks.length) {
       crew = [];
       newCrew = true;
     } else if (inserted) {
-      // 바로 아래가 다음 날짜라 빈 줄이 없다(12/1 합정 조우현 → 아전 조우현·이연행): 그날 마지막 줄 아래에 줄을 끼운다.
+      // 바로 아래가 다음 날짜라 빈 줄이 없다(12/1 합정 → 아전): 그날 마지막 줄 아래에 줄을 끼운다.
       const need = Math.max(groups.length, 1);
       const at = located.block[located.block.length - 1].row + 1;
       insertIljiRows(files, at, need);
@@ -303,7 +297,32 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate, inserted?: { a
       for (let i = 0; i < need; i++) located.blanks.push({ row: at + i, seq: null, date: "", dayType: "", values: new Map() });
       crew = [];
       newCrew = true;
-    } else crew = located.block;
+    } else crew = mine ?? located.block;
+  };
+  if (!crews.length) {
+    // 새 날짜: 아래에서 빈 줄을 쓴다.
+  } else if (update.together) {
+    const together = new Set([pair.column, ...update.together]);
+    const fits = (c: RowSnap[]) => sitesIn(c).every((p) => together.has(p.column));
+    const join = crews.find((c) => sitesIn(c).length > 0 && fits(c));
+    const free = crews.find((c) => sitesIn(c).length === 0);
+    if (mine && fits(mine)) crew = mine;
+    else if (join) crew = join;
+    else if (free) crew = free;
+    else startNew();
+  } else if (update.insp1 === undefined || !singleInspectorName(update.insp1)) {
+    // 검사자를 모르면 이 현장이 지금 있는 조 줄에 그대로(다른 사람 줄로 옮기지 않음). 없으면 첫 조.
+    if (crews.length > 1) crew = mine ?? crews[0];
+  } else {
+    const want = key(update.insp1, update.insp2);
+    const crewKey = (c: RowSnap[]) => key(c[0].values.get(staff.insp1), c[0].values.get(staff.insp2));
+    const same = crews.find((c) => crewKey(c) === want);
+    const othersIn = (c: RowSnap[]) => sitesIn(c).some((p) => p !== pair);
+    const free = crews.find((c) => !othersIn(c));
+    if (same) crew = same;
+    else if (mine && !othersIn(mine)) crew = mine;
+    else if (free) crew = free;
+    else startNew();
   }
   const lastCrew = crews[crews.length - 1];
   const rows = [...crew];
@@ -321,12 +340,12 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate, inserted?: { a
   }
   const primary = located.block[0] ?? rows[0];
   const staffRow = rows[0];
-  const isNew = primary.date !== update.date;
-  if (isNew) {
-    next = setCell(next, "B" + primary.row, { kind: "number", n: isoToExcelSerial(update.date) });
-    next = setCell(next, "C" + primary.row, { kind: "inline", text: update.dayType || defaultDayType(update.date) });
-  } else if (update.dayType && staffRow === primary) {
-    next = setCell(next, "C" + primary.row, { kind: "inline", text: update.dayType });
+  // 그 조의 첫 줄에는 날짜·구분을 적는다(따로 저장한 줄도 날짜가 있는 줄 — 일지 탭에서 날짜로 찾고 고칠 수 있게).
+  if (staffRow.date !== update.date) {
+    next = setCell(next, "B" + staffRow.row, { kind: "number", n: isoToExcelSerial(update.date) });
+    next = setCell(next, "C" + staffRow.row, { kind: "inline", text: update.dayType || defaultDayType(update.date) });
+  } else if (update.dayType) {
+    next = setCell(next, "C" + staffRow.row, { kind: "inline", text: update.dayType });
   }
   if (update.insp1 !== undefined) {
     const lead = singleInspectorName(update.insp1);
@@ -341,7 +360,7 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate, inserted?: { a
 
   rows.forEach((snap, i) => {
     const g = groups[i];
-    if (snap !== primary) {
+    if (i > 0) {
       next = setCell(next, "A" + snap.row, { kind: "empty" });
       next = setCell(next, "B" + snap.row, { kind: "empty" });
       next = setCell(next, "C" + snap.row, { kind: "empty" });
@@ -391,14 +410,16 @@ function locateDay(snaps: RowSnap[], date: string): { block: RowSnap[]; blanks: 
   const primaryIdx = snaps.findIndex((s) => s.date === date);
   if (primaryIdx >= 0) {
     const block = [snaps[primaryIdx]];
-    for (let i = primaryIdx + 1; i < snaps.length; i++) {
+    let i = primaryIdx + 1;
+    for (; i < snaps.length; i++) {
       const s = snaps[i];
-      if (s.date) break;
-      if (s.seq != null && !hasSiteValue(s)) break;
+      // 같은 날짜 줄(따로 저장한 줄)은 같은 날 묶음이다.
+      if (s.date && s.date !== date) break;
+      if (!s.date && s.seq != null && !hasSiteValue(s) && !hasStaff(s)) break;
       block.push(s);
     }
     const blanks: RowSnap[] = [];
-    for (let i = primaryIdx + block.length; i < snaps.length; i++) {
+    for (; i < snaps.length; i++) {
       const s = snaps[i];
       if (s.date || hasSiteValue(s)) break;
       blanks.push(s);
@@ -411,6 +432,11 @@ function locateDay(snaps: RowSnap[], date: string): { block: RowSnap[]; blanks: 
   for (const s of snaps) if (s.date || hasSiteValue(s)) lastUsed = Math.max(lastUsed, s.row);
   const blanks = snaps.filter((s) => s.row > lastUsed && !s.date && !hasSiteValue(s) && s.seq != null);
   return { block: [], blanks };
+}
+
+function hasStaff(s: RowSnap): boolean {
+  for (const [col, v] of s.values) if (col >= "P" && col <= "T" && v) return true;
+  return false;
 }
 
 function hasSiteValue(s: RowSnap): boolean {

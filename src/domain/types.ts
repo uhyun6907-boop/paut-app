@@ -81,6 +81,8 @@ export interface DayStaff {
   insp2: string;
   timeStart: string;
   timeEnd: string;
+  /** 현장별 값(siteStaff)에만: 그날 어느 「저장」으로 들어갔는지. 같은 값인 현장끼리만 작업일지 한 줄, 다르면 다른 줄. */
+  group?: number;
 }
 
 export interface InspectionRecord {

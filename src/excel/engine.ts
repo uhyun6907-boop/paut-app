@@ -210,7 +210,16 @@ export function iljiPlan(site: string, date: string, records: InspectionRecord[]
 /** staff=false: 날짜를 옮겨 옛 날짜의 개수만 다시 쓸 때. 그날 검사자·시간은 건드리지 않는다. */
 function applyDayIlji(files: ZipFiles, site: string, date: string, records: InspectionRecord[], config: AppConfig, meta: DayMeta, staff = true, inserted?: { at: number; count: number }[]): void {
   const plan = iljiPlan(site, date, records, config);
-  applyIljiDay(files, { date, column: plan.column, groups: plan.groups, ...(staff ? staffFor(meta, date, site) : {}) }, inserted ?? []);
+  // 같은 「저장」으로 들어간 다른 현장 열: 그 현장들과만 한 줄, 따로 저장한 현장은 다른 줄.
+  const group = meta.siteStaff?.[`${date}|${site}`]?.group;
+  const together =
+    staff && group != null
+      ? Object.entries(meta.siteStaff ?? {})
+          .filter(([k, v]) => k.startsWith(`${date}|`) && v.group === group && k !== `${date}|${site}`)
+          .map(([k]) => mappingFor(config.mappings, k.slice(date.length + 1)).iljiColumn || "그 외")
+      : undefined;
+  const { group: _g, ...who } = staff ? (staffFor(meta, date, site) as DayStaff) : ({} as DayStaff);
+  applyIljiDay(files, { date, column: plan.column, groups: plan.groups, ...who, together }, inserted ?? []);
 }
 
 /** 같은 시트에 있는 리스트 기록(같은 파일·같은 시트). */

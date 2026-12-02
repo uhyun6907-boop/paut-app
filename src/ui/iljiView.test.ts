@@ -135,11 +135,11 @@ describe("일지 탭 · 「수정」", () => {
     expect(sheetValue("B520")).toBe("46332");
   });
 
-  it("같은 날짜를 다른 행에 또 쓰지 않는다(쓰기 없음)", async () => {
+  it("같은 날짜를 다른 행에도 쓸 수 있다(같은 날 따로 저장한 줄 — 실제 11/25 527·528행)", async () => {
     const table = await load();
     const res = await saveIljiEdit(client(), table, { cell: cellAt(table, "B520"), text: "2026-11-03" }, () => true);
-    expect(res).toEqual({ done: false, note: "B520: 519행에 이미 같은 날짜가 있습니다. 같은 날짜 행을 두 개 만들지 않습니다." });
-    expect(writes()).toEqual([]);
+    expect(res.done).toBe(true);
+    expect(sheetValue("B520")).toBe("46329");
   });
 
   it("수식 칸은 고치지 않는다", async () => {

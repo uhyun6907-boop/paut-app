@@ -16,7 +16,7 @@ describe("작업일지: 같은 날 다른 조", () => {
     const r2 = applyIljiDay(files, { date: "2026-12-01", column: "지성 마전", groups: [{ diameter: "200A", count: 4 }], insp1: "조우현", insp2: "", timeStart: "19:30", timeEnd: "23:00" });
     expect(r2).toBe(r1);
     expect(row(files, r1)).toMatchObject({ J: "350A", K: "6", P: "이연행", F: "", G: "" });
-    expect(row(files, r1 + 1)).toMatchObject({ A: "", B: "", F: "200A", G: "4", P: "조우현", J: "" });
+    expect(row(files, r1 + 1)).toMatchObject({ B: row(files, r1).B, C: "평일", F: "200A", G: "4", P: "조우현", J: "" });
     expect(readIljiDay(files, "2026-12-01", "지성 마전")).toEqual([{ diameter: "200A", count: 4 }]);
     expect(readIljiDay(files, "2026-12-01", "드림 합정주공")).toEqual([{ diameter: "350A", count: 6 }]);
     // 마전을 다시 보내도(개수 바뀜) 줄이 늘지 않고 조우현 줄만 고친다. 합정을 다시 보내도 이연행 줄 그대로.
@@ -75,7 +75,7 @@ describe("실제 12/1: 합정 조우현 12~17시, 아전 조우현·이연행 19
     applyIljiDay(files, { date: "2026-12-01", column: "아전 군포", groups: [{ diameter: "750A", count: 16 }], insp1: "조우현", insp2: "이연행", timeStart: "19:30", timeEnd: "05:00" }, inserted);
     expect(inserted).toEqual([{ at: d1 + 1, count: 1 }]);
     expect(row(files, d1)).toMatchObject({ J: "350A", K: "8", P: "조우현", Q: "" });
-    expect(row(files, d1 + 1)).toMatchObject({ A: "", B: "", J: "", P: "조우현", Q: "이연행" });
+    expect(row(files, d1 + 1)).toMatchObject({ B: row(files, d1).B, C: "평일", J: "", P: "조우현", Q: "이연행" });
     const { cells } = readSheet(files, findIljiSheet(files));
     expect(cellText(cells, "L", d1)).toBe("");
     expect(cellText(cells, "L", d1 + 1)).toBe("750A");
@@ -131,5 +131,25 @@ describe("동기화(가짜 OneDrive): 12/1 아전을 조우현·이연행으로 
     expect(cellText(cells, "P", r1 + 1)).toBe("조우현");
     expect(cellText(cells, "Q", r1 + 1)).toBe("이연행");
     expect(readIljiDay(files, "2026-12-02", "지성 마전")).toEqual([{ diameter: "200A", count: 1 }]);
+  });
+});
+
+describe("저장을 따로 하면 다른 줄(사람이 같아도)", () => {
+  it("합정·마전을 따로 저장 → 두 줄(둘 다 날짜·구분 있음), 같이 저장 → 한 줄", () => {
+    const files = unzipXlsx(fixture("real-worklog.xlsx"));
+    const me = { insp1: "조우현", insp2: "", timeStart: "09:00", timeEnd: "12:00" };
+    const r1 = applyIljiDay(files, { date: "2026-12-03", column: "드림 합정주공", groups: [{ diameter: "350A", count: 4 }], ...me, together: [] });
+    applyIljiDay(files, { date: "2026-12-03", column: "지성 마전", groups: [{ diameter: "200A", count: 2 }], ...me, timeStart: "13:00", timeEnd: "18:00", together: [] });
+    expect(row(files, r1)).toMatchObject({ J: "350A", F: "", S: expect.anything() });
+    expect(row(files, r1 + 1)).toMatchObject({ B: row(files, r1).B, F: "200A", J: "", P: "조우현" });
+    // 합정을 다시 저장(같은 저장 묶음) → 그 줄 그대로
+    applyIljiDay(files, { date: "2026-12-03", column: "드림 합정주공", groups: [{ diameter: "350A", count: 5 }], ...me, together: [] });
+    expect(row(files, r1)).toMatchObject({ J: "350A", K: "5", F: "" });
+    expect(row(files, r1 + 2).F + row(files, r1 + 2).J).toBe("");
+
+    const f2 = unzipXlsx(fixture("real-worklog.xlsx"));
+    const q = applyIljiDay(f2, { date: "2026-12-03", column: "드림 합정주공", groups: [{ diameter: "350A", count: 4 }], ...me, together: ["지성 마전"] });
+    applyIljiDay(f2, { date: "2026-12-03", column: "지성 마전", groups: [{ diameter: "200A", count: 2 }], ...me, together: ["드림 합정주공"] });
+    expect(row(f2, q)).toMatchObject({ J: "350A", F: "200A" });
   });
 });

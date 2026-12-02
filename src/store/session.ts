@@ -640,9 +640,17 @@ export function savedStaff(meta: DayMeta, date: string, site?: string): DayStaff
   return (site ? meta.siteStaff?.[`${date}|${site}`] : undefined) ?? meta.dayStaff?.[date];
 }
 
-function withSiteStaff(meta: DayMeta, date: string, sites: Iterable<string>, staff: DayStaff): Record<string, DayStaff> {
+/**
+ * 그날 그 현장들의 검사자·시간을 남긴다. group: 그 현장이 그날 처음 저장되면 이번 저장 번호(같이 저장한 현장끼리 같음),
+ * 이미 저장된 현장이면 원래 번호 그대로(같은 현장을 또 저장해도 작업일지 같은 줄).
+ */
+function withSiteStaff(meta: DayMeta, date: string, sites: Iterable<string>, staff: DayStaff, group = Date.now()): Record<string, DayStaff> {
   const out = { ...(meta.siteStaff ?? {}) };
-  for (const site of sites) if (site) out[`${date}|${site}`] = { ...staff };
+  for (const site of sites) {
+    if (!site) continue;
+    const key = `${date}|${site}`;
+    out[key] = { ...staff, group: out[key]?.group ?? group };
+  }
   return out;
 }
 

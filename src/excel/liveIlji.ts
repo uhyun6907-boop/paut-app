@@ -229,14 +229,11 @@ export interface IljiEditPlan {
 }
 
 /** 고칠 수 있는지·쓸 값·확인 문구에 넣을 전/후 글자. 고칠 수 없거나 바뀐 게 없으면 이유를 던진다. */
-export function planIljiEdit(table: IljiTable, cell: IljiCell, text: string): IljiEditPlan {
+export function planIljiEdit(_table: IljiTable, cell: IljiCell, text: string): IljiEditPlan {
   if (cell.lock) throw new Error(`${cell.address}: ${LOCK_TEXT[cell.lock]}`);
   const value = iljiValue(cell, text);
   if (sameIlji(value, cell.value)) throw new Error(`${cell.address}: 바뀐 값이 없습니다.`);
-  if (cell.kind === "date" && value !== "") {
-    const dup = table.rows.find((r) => r.row !== cell.row && r.cells.some((c) => c.col === "B" && sameIlji(c.value, value)));
-    if (dup) throw new Error(`${cell.address}: ${dup.row}행에 이미 같은 날짜가 있습니다. 같은 날짜 행을 두 개 만들지 않습니다.`);
-  }
+  // 같은 날짜 행이 둘이어도 된다: 같은 날 따로 저장한(다른 사람·다른 현장) 줄은 각자 날짜·순번이 있는 줄(실제 11/25 527·528행).
   const shown = (v: GraphCell) => iljiText({ kind: cell.kind, value: typeof v === "string" && v.startsWith("'") ? v.slice(1) : v }) || "빈 칸";
   return { cell, value, before: shown(cell.value), after: shown(value) };
 }
