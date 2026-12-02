@@ -208,9 +208,9 @@ export function iljiPlan(site: string, date: string, records: InspectionRecord[]
 }
 
 /** staff=false: 날짜를 옮겨 옛 날짜의 개수만 다시 쓸 때. 그날 검사자·시간은 건드리지 않는다. */
-function applyDayIlji(files: ZipFiles, site: string, date: string, records: InspectionRecord[], config: AppConfig, meta: DayMeta, staff = true): void {
+function applyDayIlji(files: ZipFiles, site: string, date: string, records: InspectionRecord[], config: AppConfig, meta: DayMeta, staff = true, inserted?: { at: number; count: number }[]): void {
   const plan = iljiPlan(site, date, records, config);
-  applyIljiDay(files, { date, column: plan.column, groups: plan.groups, ...(staff ? staffFor(meta, date, site) : {}) });
+  applyIljiDay(files, { date, column: plan.column, groups: plan.groups, ...(staff ? staffFor(meta, date, site) : {}) }, inserted ?? []);
 }
 
 /** 같은 시트에 있는 리스트 기록(같은 파일·같은 시트). */
@@ -989,23 +989,28 @@ async function iljiStep(args: GraphSyncArgs, run: Run, jobs: InspectionRecord[],
     const after = cloneFiles(before);
     const okDays: InspectionRecord[][] = [];
     const failed = new Set<InspectionRecord>();
+    /** 같은 날 다른 조 줄을 넣으려고 끼운 행(순서대로). OneDrive 에도 같은 순서로 넣는다. */
+    const inserted: { at: number; count: number }[] = [];
     for (const [key, recs] of days) {
       const [site, date] = key.split("|");
       try {
-        applyDayIlji(after, site, date, all, config, meta, !oldDays.has(key));
+        applyDayIlji(after, site, date, all, config, meta, !oldDays.has(key), inserted);
         okDays.push(recs);
       } catch (error) {
         run.fail("ilji", recs, error);
         for (const rec of recs) failed.add(rec);
       }
     }
-    const writes = toRangeWrites(diffSheet(before, after, sheet));
-    if (writes.length) {
+    let baseXml: string | undefined;
+    for (const ins of inserted) baseXml = shiftRowNumbers(baseXml ?? readSheet(before, sheet).xml, ins.at, ins.count);
+    const writes = toRangeWrites(diffSheet(before, after, sheet, sheet, baseXml));
+    if (writes.length || inserted.length) {
       await client.refreshToken();
       const wb = await client.openWorkbook(itemId);
       try {
         const ws = await wb.sheet(sheet);
         if (!ws) throw new Error(`작업일지 시트(${sheet.trim()})를 OneDrive에서 찾지 못했습니다.`);
+        for (const ins of inserted) await wb.insertRows(ws.id, ins.at, ins.count);
         for (const w of writes) await wb.writeFormulas(ws.id, w.address, w.formulas);
       } finally {
         await wb.close();

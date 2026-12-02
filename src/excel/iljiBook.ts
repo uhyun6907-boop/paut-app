@@ -1,6 +1,6 @@
 import { excelTimeToHHMM, hhmmToExcelTime, isoToExcelSerial, parseFlexibleDate } from "../domain/dates";
 import { ILJI_COLUMNS } from "../domain/types";
-import { cellText, columnLetter, readSheet, setCell, setXml, workbookSheets, type ZipFiles } from "./ooxml";
+import { cellText, columnLetter, readSheet, setCell, setXml, shiftRowNumbers, workbookSheets, type ZipFiles } from "./ooxml";
 
 export interface IljiPair {
   column: string;
@@ -222,9 +222,40 @@ export function readInspectors(files: ZipFiles): string[] {
  * 바로 아래, 날짜도 순번도 없는 행은 관경이 더 있을 때의 이어쓰기 행이다.
  * 순번만 있고 날짜가 없는 행은 아직 쓰지 않은 다음 날 칸이다.
  */
-export function applyIljiDay(files: ZipFiles, update: IljiUpdate): number {
+/**
+ * 작업일지 시트 at 행 앞에 빈 행 count 개를 끼운다(아래 행·수식·병합 주소를 민다). 새 행은 바로 위 행 서식을 따른다.
+ * 엑셀(OneDrive)에서도 같은 자리에 행을 넣어야 하므로 부른 쪽이 기억했다가 Graph 로 똑같이 넣는다.
+ */
+export function insertIljiRows(files: ZipFiles, at: number, count: number): void {
   const sheet = findIljiSheet(files);
-  const { xml, cells, info } = readSheet(files, sheet);
+  const info = workbookSheets(files).find((x) => x.name === sheet)!;
+  let xml = readSheet(files, sheet).xml;
+  const tmpl = xml.match(new RegExp(`<row r="${at - 1}"[^>]*/>|<row r="${at - 1}"[^>]*[^/]>[\\s\\S]*?</row>`))?.[0] ?? `<row r="${at - 1}"></row>`;
+  xml = shiftRowNumbers(xml, at, count);
+  const blanks: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const r = at + i;
+    blanks.push(
+      tmpl
+        .replace(new RegExp(`(<row r=")${at - 1}"`), (_, a: string) => `${a}${r}"`)
+        .replace(new RegExp(`(<c r="[A-Z]+)${at - 1}"`, "g"), (_, a: string) => `${a}${r}"`)
+        .replace(/<f\b[^>]*>[\s\S]*?<\/f>|<f\b[^>]*\/>/g, "")
+        .replace(/<v>[\s\S]*?<\/v>/g, "")
+        .replace(/<is>[\s\S]*?<\/is>/g, "")
+        .replace(/\s+t="[^"]*"/g, ""),
+    );
+  }
+  const nextRow = xml.indexOf(`<row r="${at + count}"`);
+  if (nextRow >= 0) xml = xml.slice(0, nextRow) + blanks.join("") + xml.slice(nextRow);
+  else xml = xml.replace("</sheetData>", blanks.join("") + "</sheetData>");
+  setXml(files, info.path, xml);
+}
+
+export function applyIljiDay(files: ZipFiles, update: IljiUpdate, inserted?: { at: number; count: number }[]): number {
+  const sheet = findIljiSheet(files);
+  const read = readSheet(files, sheet);
+  const { cells, info } = read;
+  let xml = read.xml;
   const pairs = detectPairs(cells);
   const staff = detectStaffColumns(cells);
   const pair = pairs.find((p) => p.column === update.column) ?? pairs.find((p) => p.column === "그 외");
@@ -260,6 +291,16 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate): number {
     else if (mine && !othersIn(mine)) crew = mine;
     else if (free) crew = free;
     else if (located.blanks.length) {
+      crew = [];
+      newCrew = true;
+    } else if (inserted) {
+      // 바로 아래가 다음 날짜라 빈 줄이 없다(12/1 합정 조우현 → 아전 조우현·이연행): 그날 마지막 줄 아래에 줄을 끼운다.
+      const need = Math.max(groups.length, 1);
+      const at = located.block[located.block.length - 1].row + 1;
+      insertIljiRows(files, at, need);
+      inserted.push({ at, count: need });
+      xml = readSheet(files, sheet).xml;
+      for (let i = 0; i < need; i++) located.blanks.push({ row: at + i, seq: null, date: "", dayType: "", values: new Map() });
       crew = [];
       newCrew = true;
     } else crew = located.block;
