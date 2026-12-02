@@ -703,3 +703,6 @@ button.mini strong { color: var(--text); font-size: 15px; font-weight: 800; }
 .save-entry.undone { opacity: .55; }
 .save-groups { margin: 8px 0; display: flex; flex-direction: column; gap: 8px; }
 .save-group-head { font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+.lc-months { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; -webkit-overflow-scrolling: touch; }
+.lc-months .chip { flex: 0 0 auto; }
+.lc-months small { opacity: .7; font-weight: 600; }

@@ -7,6 +7,7 @@ import { fileOf } from "../excel/engine";
 import { CACHE_STALE_TEXT, REFRESHING_TEXT, openList, saveListCache, savedAtText, type CacheSlot, type ListView } from "./listLoad";
 import { FilterPanel, FilterBar } from "./ListFilterPanel";
 import { applyFilters, type ListFilters } from "./listFilter";
+import { ALL_MONTHS, filterByMonth, monthChipLabel, monthsOfRows } from "./listMonth";
 import { MODE_LABEL, READ_ONLY, ROW_PAGE, adjacentRows, dotDate, gridText, summarizeByDate, toggleEditing, toggleRow, verdictOf, visibleColumns, type ColumnMode, type DateGroup, type ListFocus } from "./listLayout";
 
 const MODE_KEY = "paut-list-columns";
@@ -504,6 +505,8 @@ export function ListScreen() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [filters, setFilters] = useState<ListFilters>({});
+  /** 월별 보기: "" = 아직 안 고름(가장 최근 달), "all" = 전체 */
+  const [month, setMonth] = useState<string>("");
   const [filterCol, setFilterCol] = useState<string | null>(null);
   const [mode, setMode] = useState<ColumnMode>(readMode);
   const [limit, setLimit] = useState(ROW_PAGE);
@@ -559,6 +562,7 @@ export function ListScreen() {
       setLimit(ROW_PAGE);
       setFilters({});
       setFilterCol(null);
+      setMonth("");
     }
     void load(!siteChanged && viewRef.current.status === "ok");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -767,8 +771,11 @@ export function ListScreen() {
   }
 
   const table = view.status === "ok" ? view.table : null;
-  const shownRows = useMemo(() => (table ? applyFilters(table.rows, filters) : []), [table, filters]);
-  useEffect(() => setLimit(ROW_PAGE), [filters]);
+  const months = useMemo(() => (table ? monthsOfRows(table.rows) : []), [table]);
+  const ym = month || months[0]?.ym || ALL_MONTHS;
+  const monthRows = useMemo(() => (table ? filterByMonth(table.rows, ym) : []), [table, ym]);
+  const shownRows = useMemo(() => applyFilters(monthRows, filters), [monthRows, filters]);
+  useEffect(() => setLimit(ROW_PAGE), [filters, ym]);
   const cols = useMemo(() => (table ? visibleColumns(table.header, mode) : []), [table, mode]);
   const recordOf = (row: LiveRow) => (table ? matchRecord(session.records, table, row) : null);
   const actRef = useRef(act);
@@ -848,11 +855,21 @@ export function ListScreen() {
                 </button>
               ))}
             </div>
+            {months.length > 0 && (
+              <div className="lc-months" role="tablist" aria-label="달 고르기">
+                {[...months.map((m) => m.ym), ALL_MONTHS].map((m) => (
+                  <button key={m} type="button" role="tab" aria-selected={ym === m} className={`chip${ym === m ? " on" : ""}`} onClick={() => setMonth(m)}>
+                    {monthChipLabel(m)}
+                    <small> {m === ALL_MONTHS ? table.rows.length : months.find((x) => x.ym === m)?.count}</small>
+                  </button>
+                ))}
+              </div>
+            )}
             <FilterBar
               header={table.header}
               filters={filters}
               shown={shownRows.length}
-              total={table.rows.length}
+              total={monthRows.length}
               onOpen={(col) => setFilterCol(col)}
               onClearAll={() => {
                 setFilters({});
@@ -863,7 +880,7 @@ export function ListScreen() {
               <FilterPanel
                 col={filterCol}
                 title={table.header.find((h) => h.col === filterCol)?.title || filterCol}
-                rows={table.rows}
+                rows={monthRows}
                 filters={filters}
                 onChange={setFilters}
                 onClose={() => setFilterCol(null)}
