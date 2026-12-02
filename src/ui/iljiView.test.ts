@@ -20,7 +20,7 @@ import { ILJI_ID, graphConfig, meta, realDrive } from "../test/realBooks";
 import { iljiText, loadIlji, planIljiEdit, type IljiCell, type IljiTable } from "../excel/liveIlji";
 import { readSheet, setCell, setXml } from "../excel/ooxml";
 import { getState, settled } from "../store/session";
-import { IljiGrid, IljiScreen, defaultMonth, saveIljiEdit, type IljiEdit } from "./IljiScreen";
+import { IljiGrid, IljiScreen, defaultMonth, saveIljiEdit, saveIljiEdits, type IljiEdit } from "./IljiScreen";
 import { TabBar } from "./App";
 import { RefScreen } from "./RefScreen";
 
@@ -140,6 +140,27 @@ describe("일지 탭 · 「수정」", () => {
     const res = await saveIljiEdit(client(), table, { cell: cellAt(table, "B520"), text: "2026-11-03" }, () => true);
     expect(res.done).toBe(true);
     expect(sheetValue("B520")).toBe("46329");
+  });
+
+  it("여러 칸을 고친 뒤 한 번에 저장: 확인 한 번에 모두 쓰고, 검사자·시간이면 앱의 그날 값도 맞춘다", async () => {
+    const table = await load();
+    let asked = 0;
+    const res = await saveIljiEdits(
+      client(),
+      table,
+      [
+        { cell: cellAt(table, "T520"), text: "17:15" },
+        { cell: cellAt(table, "U520"), text: "메모2" },
+      ],
+      () => ((asked += 1), true),
+    );
+    expect(asked).toBe(1);
+    expect(res.done).toBe(true);
+    expect(res.note).toContain("2칸 저장됨");
+    expect(Number(sheetValue("T520"))).toBeCloseTo(17.25 / 24, 9);
+    expect(sheetValue("U520")).toBe("메모2");
+    await settled();
+    expect(getState().meta.dayStaff?.["2026-11-04"]?.timeEnd).toBe("17:15");
   });
 
   it("수식 칸은 고치지 않는다", async () => {

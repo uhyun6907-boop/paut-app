@@ -706,3 +706,6 @@ button.mini strong { color: var(--text); font-size: 15px; font-weight: 800; }
 .lc-months { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; -webkit-overflow-scrolling: touch; }
 .lc-months .chip { flex: 0 0 auto; }
 .lc-months small { opacity: .7; font-weight: 600; }
+.ilji-savebar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; margin: 6px 0; border-radius: 10px; background: #fff7ed; border: 1px solid #fb923c; font-weight: 700; }
+.xg td.pend { background: #fef3c7 !important; }
+.xg td.pend .xg-cb { font-weight: 800; color: #b45309; }
