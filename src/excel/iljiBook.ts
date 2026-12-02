@@ -247,7 +247,10 @@ export function applyIljiDay(files: ZipFiles, update: IljiUpdate): number {
   const othersIn = (crew: RowSnap[]) => crew.some((snap) => [...snap.values].some(([col, v]) => col >= "D" && col <= "O" && !ownCols.has(col) && v));
   let crew: RowSnap[] = located.block;
   let newCrew = false;
-  if (update.insp1 !== undefined && singleInspectorName(update.insp1) && crews.length) {
+  if (update.insp1 === undefined && crews.length > 1) {
+    // 검사자를 모르면 이 현장이 지금 있는 조 줄에 그대로(다른 사람 줄로 옮기지 않음). 없으면 첫 조.
+    crew = crews.find((c) => c.some((snap) => snap.values.get(pair.diaCol) || snap.values.get(pair.countCol))) ?? crews[0];
+  } else if (update.insp1 !== undefined && singleInspectorName(update.insp1) && crews.length) {
     const want = key(update.insp1, update.insp2);
     const crewKey = (c: RowSnap[]) => key(c[0].values.get(staff.insp1), c[0].values.get(staff.insp2));
     const same = crews.find((c) => crewKey(c) === want);

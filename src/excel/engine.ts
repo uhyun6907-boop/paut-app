@@ -181,7 +181,12 @@ function toWrite(rec: InspectionRecord): ListWrite {
 
 /** 그날 작업일지에 쓸 검사자·근무시간. 저장 때 남긴 값 → 오늘이면 지금 값 → 모르면 비움/유지. */
 export function staffFor(meta: DayMeta, date: string, site?: string): Partial<DayStaff> {
-  const saved = (site ? meta.siteStaff?.[`${date}|${site}`] : undefined) ?? meta.dayStaff?.[date];
+  const own = site ? meta.siteStaff?.[`${date}|${site}`] : undefined;
+  if (own) return own;
+  // 그날 다른 현장은 현장별로 저장해 뒀는데 이 현장은 없다(예전 판에서 저장): 그날 값(=다른 현장 사람일 수 있음)을 쓰면
+  // 이 현장이 다른 사람 줄로 옮겨 간다(12/2 합정이 이연행 줄로 간 일). 검사자·시간은 '모름'으로 두고 지금 있는 줄에 개수만 쓴다.
+  if (site && Object.keys(meta.siteStaff ?? {}).some((k) => k.startsWith(`${date}|`))) return {};
+  const saved = meta.dayStaff?.[date];
   if (saved) return saved;
   if (date === meta.workDate) {
     return { dayType: meta.dayType, insp1: meta.insp1, insp2: meta.insp2, timeStart: meta.timeStart, timeEnd: meta.timeEnd };

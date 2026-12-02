@@ -150,7 +150,8 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
         n = await editSavedRecords(edits, staffChanged ? { date: newDate, staff } : undefined);
         if (staffChanged) staffNote = " · 검사자·시간 함께 보냄";
       } else if (staffChanged) {
-        const ids = getState().records.filter((r) => r.date === date && !r.deleted).map((r) => r.id);
+        // 이 현장 기록만: 같은 날 다른 현장(다른 사람)의 검사자까지 바꾸지 않게.
+        const ids = getState().records.filter((r) => r.date === date && r.site === site && !r.deleted).map((r) => r.id);
         staffNote = (await setDayStaff(date, staff, ids)) ? "검사자·시간 작업일지에 보내는 중" : "검사자·시간은 그날 기록이 없어 보내지 못함";
       }
       onDone(`${n ? `기록 ${n}개 고침 · 엑셀에 보내는 중` : "기록은 그대로"}${staffNote}`);
