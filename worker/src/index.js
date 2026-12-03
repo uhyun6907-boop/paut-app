@@ -11,10 +11,13 @@
 //   POST /auth/logout      이 기기 열쇠 폐기
 //   GET  /api/me           { email }
 //   POST /api/token        { access_token, expires_at, email }  (?force=1 이면 캐시 무시)
+//   POST /api/entries      앱이 저장한 입력. 기기 열쇠 필요. KV 에 넣고, 봇 웹훅이 있으면 HMAC 으로 전달
+//   GET  /api/entries      같은 기기 열쇠로 저장된 입력을 읽는다(봇)
 //
 // 환경
 //   vars:    AZURE_CLIENT_ID, APP_URL(https://…/paut-app/), APP_ORIGIN(https://….github.io)
 //   secret:  AZURE_CLIENT_SECRET
+//            BOT_WEBHOOK_URL, BOT_WEBHOOK_SECRET  (둘 다 있을 때만 봇으로 POST. 비어 있으면 조용히 넘김)
 //   KV:      STORE
 
 const AUTHORITY = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
@@ -39,6 +42,10 @@ export default {
           return cors(env, await me(request, env));
         case "POST /api/token":
           return cors(env, await token(request, url, env));
+        case "GET /api/entries":
+          return cors(env, await listEntries(request, env));
+        case "POST /api/entries":
+          return cors(env, await saveEntries(request, env));
         default:
           return cors(env, json({ error: "not_found" }, 404));
       }
@@ -160,6 +167,58 @@ async function token(request, url, env) {
   }
   const at = await saveTokens(env, tok.data);
   return json({ ...at, email: dev.email });
+}
+
+async function saveEntries(request, env) {
+  const dev = await device(request, env);
+  if (!dev) return json({ error: "device_unknown" }, 401);
+  const body = await request.json().catch(() => null);
+  const entries = Array.isArray(body?.entries) ? body.entries : body?.id ? [body] : [];
+  if (!entries.length) return json({ error: "empty" }, 400);
+  const ids = [];
+  for (const entry of entries.slice(0, 100)) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = String(entry.id || crypto.randomUUID()).slice(0, 80);
+    const row = { ...entry, id, email: dev.email, savedAt: Date.now() };
+    await env.STORE.put(`entry:${id}`, JSON.stringify(row));
+    ids.push(id);
+    await notifyBot(env, row);
+  }
+  if (!ids.length) return json({ error: "empty" }, 400);
+  return json({ ok: true, ids });
+}
+
+async function listEntries(request, env) {
+  const dev = await device(request, env);
+  if (!dev) return json({ error: "device_unknown" }, 401);
+  const listed = await env.STORE.list({ prefix: "entry:" });
+  const entries = [];
+  for (const key of listed.keys) {
+    const row = await env.STORE.get(key.name, "json");
+    if (row) entries.push(row);
+  }
+  entries.sort((a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0));
+  return json({ entries });
+}
+
+/** BOT_WEBHOOK_URL 과 BOT_WEBHOOK_SECRET 이 둘 다 있을 때만 보낸다. 하나라도 없으면 조용히 넘긴다. */
+async function notifyBot(env, entry) {
+  const url = env.BOT_WEBHOOK_URL;
+  const secret = env.BOT_WEBHOOK_SECRET;
+  if (!url || !secret) return;
+  const body = JSON.stringify(entry);
+  const sig = await hmacHex(secret, body);
+  await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-paut-signature": sig },
+    body,
+  }).catch(() => undefined);
+}
+
+async function hmacHex(secret, body) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ───────── 도우미 ─────────

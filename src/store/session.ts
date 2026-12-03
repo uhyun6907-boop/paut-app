@@ -32,6 +32,8 @@ import {
   type StatementOwnership,
 } from "../excel/engine";
 import { backendEnabled } from "../sync/backend";
+import { queueBotEntries } from "../sync/botQueue";
+import { excelWritesAllowed } from "../sync/excelGate";
 import { accessToken, completeRedirect, currentAccount, LOGIN_NEEDED_TEXT, loginRedirect, logoutRedirect, resolveClientId } from "../sync/msal";
 import { downloadItem, GRAPH_LOGIN_TEXT, GRAPH_TIMEOUT_TEXT, GraphClient } from "../sync/graph";
 import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuthChange, type AuthState } from "../sync/authState";
@@ -496,6 +498,10 @@ function mergeOptions(a: SyncOptions | null, b: SyncOptions): SyncOptions {
 }
 
 function requestSync(options: SyncOptions = {}): void {
+  if (!excelWritesAllowed()) {
+    void deliverPendingToBot();
+    return;
+  }
   if (state.config.syncMode === "graph" && !state.online) {
     // 오프라인: 조용히 넘기지 않는다. 기록은 대기로 남고, 연결되면 bindOnline 이 다시 부른다.
     const waiting = jobs().length;
@@ -777,13 +783,28 @@ async function commitDayNow(): Promise<void> {
   const places = state.records.filter((rec) => !rec.deleted && sites.includes(rec.site) && rec.date === workDate && rec.result === PASS).length;
   patch({ records: [...state.records] });
   await persistRecords();
-  toast(sites.length > 1 ? `저장됨 · ${sites.length}개 현장 ${places}개소` : `저장됨 · ${places}개소`);
+  if (!excelWritesAllowed()) toast("저장됨 · 엑셀은 봇이 입력");
+  else toast(sites.length > 1 ? `저장됨 · ${sites.length}개 현장 ${places}개소` : `저장됨 · ${places}개소`);
   requestSync();
 }
 
 export { inspectorsOnDate };
 
+/** 엑셀에는 쓰지 않는다. 대기 입력을 워커로만 보낸다. 주소·열쇠가 없으면 조용히 남긴다. */
+async function deliverPendingToBot(): Promise<void> {
+  const pending = jobs();
+  if (!pending.length) return;
+  for (const rec of pending) rec.syncNote = "엑셀은 봇이 입력";
+  patch({ records: [...state.records], syncing: false });
+  await persistRecords();
+  await queueBotEntries(pending);
+}
+
 async function runSync(options: SyncOptions, ctl: RunCtl): Promise<void> {
+  if (!excelWritesAllowed()) {
+    await deliverPendingToBot();
+    return;
+  }
   const pending = jobs();
   const graph = state.config.syncMode === "graph";
   if (state.syncReport?.offline) patch({ syncReport: { ...state.syncReport, offline: false } });

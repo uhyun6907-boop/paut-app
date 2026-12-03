@@ -3,7 +3,9 @@ import { iljiInput, iljiText, loadIlji, planIljiEdit, rowStaff, writeIljiCell, L
 import { LiveConflictError } from "../excel/liveList";
 import { columnIndex } from "../excel/ooxml";
 import { adoptIljiDayStaff, adoptIljiDays, getState, graphReadOk, liveListClient, rememberFile, signIn, useSession } from "../store/session";
+import { cachedRead } from "../excel/readCache";
 import { GraphError, type GraphClient } from "../sync/graph";
+import { excelWritesAllowed } from "../sync/excelGate";
 import { isLoginError } from "../sync/authState";
 import { isTimeoutLike } from "../sync/timeout";
 
@@ -261,7 +263,24 @@ export function IljiScreen() {
     }
     if (!keepMonth) setView({ status: "loading" });
     try {
-      const res = await loadIlji(client, getState().config);
+      const fileId = getState().config.files.ilji?.id ?? "ilji";
+      const res = await cachedRead(`ilji:${fileId}`, {
+        force: keepMonth,
+        probe: async () => {
+          const id = getState().config.files.ilji?.id;
+          if (!id) return undefined;
+          return (await client.itemMeta(id)).eTag;
+        },
+      }, async () => {
+        const id = getState().config.files.ilji?.id;
+        const etag = id ? (await client.itemMeta(id).catch(() => undefined))?.eTag : undefined;
+        const loaded = await loadIlji(client, getState().config);
+        if (!loaded.ok) throw Object.assign(new Error(loaded.message), { result: loaded });
+        return { value: loaded, etag, itemId: loaded.table.file.id };
+      }).catch((error: unknown) => {
+        const result = (error as { result?: Awaited<ReturnType<typeof loadIlji>> }).result;
+        return result ?? { ok: false as const, message: error instanceof Error ? error.message : "작업일지를 읽지 못했습니다." };
+      });
       if (no !== loadNo.current) return;
       if (!res.ok) {
         setView({ status: "error", message: res.message });
@@ -331,6 +350,7 @@ export function IljiScreen() {
         </select>
         <button className="btn small" type="button" aria-label="다음 달" disabled={!table || at < 0 || at >= table.months.length - 1} onClick={() => table && setMonth(table.months[at + 1])}>›</button>
         <button className="btn small" type="button" disabled={view.status === "loading" || busy} onClick={() => void load(true)}>새로 불러오기</button>
+        {excelWritesAllowed() && (
         <button
           className={`btn small${unlocked ? " primary" : ""}`}
           type="button"
@@ -344,6 +364,7 @@ export function IljiScreen() {
         >
           {unlocked ? (pending.size ? "취소" : "완료") : "수정"}
         </button>
+        )}
       </div>
       {unlocked && pending.size > 0 && (
         <div className="ilji-savebar">
@@ -353,7 +374,7 @@ export function IljiScreen() {
       )}
       {table && (
         <p className="ilji-hint">
-          {table.file.name} · 「{table.sheetName.trim()}」 · {dayCount}일 · {unlocked ? "칸을 눌러 고친 뒤 「확인」, 다 고치면 위 「저장」 한 번 (회색은 고치지 않음)" : "읽기 전용 · 「수정」을 눌러 고치기"}
+          {table.file.name} · 「{table.sheetName.trim()}」 · {dayCount}일 · {excelWritesAllowed() && unlocked ? "칸을 눌러 고친 뒤 「확인」, 다 고치면 위 「저장」 한 번 (회색은 고치지 않음)" : "읽기 전용 · 엑셀에서 새로 불러옵니다"}
         </p>
       )}
       {note && <div className="nav-hint" role="status">{note}</div>}
