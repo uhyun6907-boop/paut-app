@@ -9,6 +9,9 @@ account_id = "63c88ff42834a81ed5cef4ae0fa83ac2"
 AZURE_CLIENT_ID = "52353295-20fe-41c8-873a-a4dae9c92042"
 APP_URL = "https://uhyun6907-boop.github.io/paut-app/"
 APP_ORIGIN = "https://uhyun6907-boop.github.io"
+# BOT_WEBHOOK_URL 과 BOT_WEBHOOK_SECRET 은 secret 으로 넣는다. 둘 다 없으면 봇 전달을 하지 않는다.
+#   wrangler secret put BOT_WEBHOOK_URL
+#   wrangler secret put BOT_WEBHOOK_SECRET
 
 # id 는 배포 워크플로가 채운다(없으면 paut-api-store 이름으로 만든다).
 [[kv_namespaces]]

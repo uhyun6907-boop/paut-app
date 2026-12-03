@@ -18,8 +18,15 @@ import {
   type WalkDirection,
 } from "../domain/point";
 import { isRemovedSite, mappingFor } from "../domain/mapping";
+import { cardsForLine, checkedPointLabels } from "../domain/listCards";
 import { monthDay, todayISO } from "../domain/dates";
 import { FAIL, PASS, type DraftCard, type InspectionRecord } from "../domain/types";
+import { fileOf } from "../excel/engine";
+import { liveTarget, loadLiveList } from "../excel/liveList";
+import { listRowsFromTable } from "../excel/listRows";
+import { cachedRead } from "../excel/readCache";
+import { setExcelCards, useExcelCards } from "../store/excelCards";
+import { mockRowsForSite, MOCK_GP_LINE, MOCK_HJ_LINE, MOCK_HJ_SITE } from "./mockList";
 import {
   addInspector,
   changeRecordDate,
@@ -32,6 +39,7 @@ import {
   setSrMirrorEnabled,
   srMirrorEnabled,
   getState,
+  liveListClient,
   inspectorsOnDate,
   isSaved,
   keepStaleWorkDate,
@@ -119,6 +127,46 @@ export function EntryView() {
   /** 손을 뗀 뒤 저장이 끝날 때까지 칠한 모양 유지. */
   const [committing, setCommitting] = useState<Map<string, boolean>>(() => new Map());
   const grid = useRef<HTMLDivElement>(null);
+  const excelSource = useExcelCards();
+  const mockQuery = typeof location !== "undefined" && new URLSearchParams(location.search).get("mock") === "1";
+  const savedQuery = typeof location !== "undefined" && new URLSearchParams(location.search).get("saved") === "1";
+  const excelForSite = excelSource && excelSource.site === site ? excelSource : null;
+
+  useEffect(() => {
+    if (mockQuery || session.config.syncMode !== "graph" || !site) return;
+    let cancel = false;
+    const liveNow = getState();
+    const { book, sheetName } = liveTarget(site, liveNow.records);
+    const key = `cards:${book}:${sheetName.trim()}`;
+    void cachedRead(key, {
+      probe: async () => {
+        const { client } = liveListClient();
+        const file = fileOf(getState().config, book);
+        if (!client || !file?.id) return undefined;
+        return (await client.itemMeta(file.id)).eTag;
+      },
+    }, async () => {
+      const { client } = liveListClient();
+      if (!client) throw new Error("로그인 필요");
+      const live = getState();
+      const res = await loadLiveList(client, live.config, site, live.records);
+      if (!res.ok) throw new Error(res.message);
+      return { value: res.table, etag: res.table.eTag, itemId: res.table.itemId };
+    }).then((table) => {
+      if (!cancel) setExcelCards({ site, rows: listRowsFromTable(table.rows), mock: false, loadedAt: Date.now() });
+    }).catch(() => undefined);
+    return () => { cancel = true; };
+  }, [mockQuery, session.config.syncMode, site]);
+
+  useEffect(() => {
+    if (!mockQuery) return;
+    const q = new URLSearchParams(location.search);
+    const siteName = q.get("site") || MOCK_HJ_SITE;
+    const line = q.get("line") || (siteName.includes("군포") ? MOCK_GP_LINE : MOCK_HJ_LINE);
+    const date = q.get("date") || "2026-12-02";
+    setExcelCards({ site: siteName, rows: mockRowsForSite(siteName), mock: true, loadedAt: Date.now() });
+    void updateMeta({ lastSite: siteName, activeLine: line, workDate: date, prefix: q.get("prefix") || "S", workDateCheckedOn: todayISO() });
+  }, [mockQuery]);
 
   useEffect(() => {
     const node = grid.current;
@@ -170,6 +218,14 @@ export function EntryView() {
   const trail = useMemo(() => walkTrail(prefixRecords), [prefixRecords]);
   const direction: WalkDirection = directionFromTrail(trail) ?? "up";
   const cards = useMemo(() => layoutCards(prefixRecords, drafts, "up"), [prefixRecords, drafts]);
+  const excelCards = useMemo(
+    () => excelForSite && meta.activeLine ? cardsForLine(excelForSite.rows, { line: meta.activeLine, date: meta.workDate, prefix }) : null,
+    [excelForSite, meta.activeLine, meta.workDate, prefix],
+  );
+  const excelChecked = useMemo(
+    () => excelForSite && meta.activeLine ? checkedPointLabels(excelForSite.rows, { line: meta.activeLine, date: meta.workDate }) : [],
+    [excelForSite, meta.activeLine, meta.workDate],
+  );
   // 미저장 = 사용자가 고친 기록만(회색 미입력 카드는 저장해도 엑셀에 안 써서 세지 않는다).
   const unsaved = useMemo(() => unsavedEdits(records), [records]);
   const unsavedAt = useMemo(() => unsavedSites(records, site), [records, site]);
@@ -220,7 +276,7 @@ export function EntryView() {
   }, [unsaved]);
 
   useEffect(() => {
-    if (!site || meta.activeLine) return;
+    if (mockQuery || !site || meta.activeLine) return;
     const latest = latestLine(siteRecords);
     if (latest) void updateMeta({ activeLine: latest });
   }, [site, meta.activeLine, siteRecords]);
@@ -420,6 +476,13 @@ export function EntryView() {
       </div>
       {meta.activeLine && (
         <>
+          {excelForSite?.mock && <div className="mock-banner">mock · 엑셀 리스트 예시 (OneDrive 아님)</div>}
+          {excelForSite && (
+            <p className="excel-check-line" data-excel-checks={excelChecked.join(" ")}>
+              엑셀 리스트 체크 {Number(meta.workDate.slice(5, 7))}/{Number(meta.workDate.slice(8, 10))} · {excelChecked.join(" ") || "없음"}
+            </p>
+          )}
+          {savedQuery && <p className="save-status" role="status">저장됨 · 엑셀은 봇이 입력</p>}
           <div className="tool-row">
             <div className="segment">
               {["S", "R", "P"].map((item) => (
@@ -442,7 +505,23 @@ export function EntryView() {
               event.preventDefault();
             }}
           >
-            {cards.map((card) => card.kind === "saved" ? (
+            {excelCards ? excelCards.map((card) => card.checked ? (
+              <div key={card.point} className={`pcard ${card.result === "불합격" ? "fail" : "pass"} saved`} data-point={card.point} data-state="saved" data-checked="1" aria-label={`${card.point} ${card.reinspect ? "재검사" : card.result} 엑셀`}>
+                {card.reinspect && <em className="re">재</em>}
+                <b>{card.point}</b>
+              </div>
+            ) : (
+              <PointCard
+                key={card.point}
+                label={card.point}
+                paintKey={`excel:${card.point}`}
+                state="draft"
+                caption="미입력"
+                re={false}
+                onTap={() => { void savePoint(PASS, card.point); }}
+                onLong={() => undefined}
+              />
+            )) : cards.map((card) => card.kind === "saved" ? (
               <SavedCard key={card.key} rec={card.rec} re={card.re} />
             ) : card.kind === "record" ? (
               <PointCard
