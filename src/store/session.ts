@@ -36,7 +36,7 @@ import { accessToken, completeRedirect, currentAccount, LOGIN_NEEDED_TEXT, login
 import { downloadItem, GRAPH_LOGIN_TEXT, GRAPH_TIMEOUT_TEXT, GraphClient } from "../sync/graph";
 import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuthChange, type AuthState } from "../sync/authState";
 import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT } from "../sync/timeout";
-import { listBookOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
+import { listBookOf, listSheetOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
 import { mergeListChecks } from "../excel/listCheck";
 import { defaultDayType } from "../excel/iljiBook";
@@ -2624,31 +2624,94 @@ export function adoptIljiDays(rows: (StaffEdit & { date: string; dayType: string
 }
 
 /**
- * 리스트 탭이 엑셀에서 새로 읽은 표로, Y(앱 ID)가 같은 저장된 카드를 엑셀 값·행 번호(excelRow)에 맞춘다(엑셀이 기준).
- * 엑셀로 다시 보내지 않고 미저장으로 만들지 않는다. 빈 칸은 카드 값을 지우지 않는다.
- * 대기·실패 카드도 맞춘다(날짜가 바뀌어도 movedFrom·단계 표시는 그대로). 미저장·보내는 중 카드는 건드리지 않는다.
+ * 리스트 탭이 엑셀에서 새로 읽은 표로 그 시트의 앱 기록을 엑셀과 똑같이 맞춘다(리스트가 정답).
+ * - Y(앱 ID)가 같은 기록: 엑셀 값·행 번호로 고친다(빈 칸은 카드 값을 지우지 않음).
+ * - 엑셀에 있는데 앱에 없는 줄(사람이 넣은 줄, 앱이 모르는 Y): 앱에 넣는다(엑셀로 다시 보내지 않음).
+ * - 앱에는 보낸 기록인데 엑셀에 없는 줄(엑셀에서 지움): 앱에서도 지운다(엑셀로 다시 보내지 않음).
+ * 앱은 엑셀에 쓰지 않는다(작업일지·명세서도 다시 쓰지 않음 — 엑셀 쓰기는 봇 몫). 아직 안 보낸 기록(미저장·대기·실패·보내는 중)은 건드리지 않는다. 같은 Y 가 두 줄인 기록도 그대로 둔다.
+ * 잘못 읽어 시트가 비어 보이면(앱이 아는 줄이 3개 이상인데 읽은 줄이 0) 아무것도 지우지 않는다.
  */
 export function pullFromList(table: LiveTable, site: string): Promise<void> {
   return enqueue(async () => {
     if (isRemovedSite(site)) return;
-    const rowsById = new Map<string, LiveTable["rows"]>();
-    for (const row of table.rows) {
-      const id = String(row.cells.find((c) => c.col === "Y")?.value ?? "").trim();
-      if (id) rowsById.set(id, [...(rowsById.get(id) ?? []), row]);
+    const text = (row: LiveTable["rows"][number], col: string) => String(row.cells.find((c) => c.col === col)?.value ?? "").trim();
+    const entries = table.rows.filter((row) => text(row, "F") && text(row, "G"));
+    const yCount = new Map<string, number>();
+    for (const row of entries) {
+      const id = text(row, "Y");
+      if (id) yCount.set(id, (yCount.get(id) ?? 0) + 1);
     }
-    let changed = false;
-    const records = state.records.map((rec) => {
-      const rows = rowsById.get(rec.id);
-      if (rows?.length !== 1 || rec.deleted || rec.sync === "local" || rec.sync === "syncing" || isRemovedSite(rec.site)) return rec;
-      const diff = excelRowPatch(rec, rows[0].cells);
-      if (rec.excelRow !== rows[0].row) diff.excelRow = rows[0].row;
-      if (!Object.keys(diff).length) return rec;
-      changed = true;
-      return { ...rec, ...diff };
-    });
-    if (!changed) return;
-    state.records = records;
-    patch({ records });
+    const inSheet = (r: InspectionRecord) => listBookOf(r) === table.book && listSheetOf(r) === table.sheetName.trim() && !isRemovedSite(r.site);
+    const unsent = (r: InspectionRecord) => r.sync === "local" || r.sync === "syncing" || r.sync === "pending" || r.sync === "error";
+    const known = state.records.filter((r) => inSheet(r) && !r.deleted && !unsent(r));
+    if (!entries.length && known.length >= 3) return;
+
+    const byId = new Map(state.records.map((r) => [r.id, r]));
+    const used = new Set<string>();
+    let changed = 0;
+    let added = 0;
+    let removed = 0;
+    const records = state.records.map((rec) => rec);
+    const keepId = (row: LiveTable["rows"][number]) => text(row, "Y") || `xlsx:${table.sheetName}:${row.row}`;
+    for (const row of entries) {
+      const id = keepId(row);
+      if ((yCount.get(id) ?? 0) > 1) {
+        used.add(id);
+        continue;
+      }
+      used.add(id);
+      const rec = byId.get(id);
+      if (rec && (rec.sync === "local" || rec.sync === "syncing" || !inSheet(rec))) continue;
+      const fields = excelRowPatch({} as InspectionRecord, row.cells);
+      if (rec) {
+        const diff = excelRowPatch(rec, row.cells);
+        if (rec.excelRow !== row.row) diff.excelRow = row.row;
+        if (rec.deleted) Object.assign(diff, { deleted: false });
+        if (!Object.keys(diff).length) continue;
+        const at = records.indexOf(rec);
+        // 날짜·판정·라인이 바뀌면 작업일지·명세서 개소도 리스트대로 다시 계산한다(리스트는 이미 맞으니 다시 쓰지 않음).
+        // 대기·실패 카드는 값만 맞추고 단계는 그대로(곧 보낸다).
+        const recount = rec.sync === "synced";
+        records[at] = { ...rec, ...diff, ...(recount ? { sync: "synced", syncError: undefined } : {}) };
+        changed += 1;
+        continue;
+      }
+      // 엑셀에만 있는 줄: 앱에 넣는다.
+      const line = String(fields.line ?? text(row, "F"));
+      const point = String(fields.point ?? text(row, "G")).toUpperCase();
+      const rawDia = text(row, "L").toUpperCase();
+      records.push({
+        result: "",
+        date: "",
+        ...fields,
+        id,
+        site,
+        sheetName: table.sheetName,
+        line,
+        point,
+        diameter: diameterFromLine(line) || (/^\d{2,4}A$/.test(rawDia) ? rawDia : ""),
+        src: text(row, "Y") ? "user" : "xlsx",
+        ...(table.book !== "list" ? { listBook: table.book } : {}),
+        excelRow: row.row,
+        ts: row.row,
+        sync: "synced",
+      } as InspectionRecord);
+      added += 1;
+    }
+    // 엑셀에서 지운 줄: 앱에서도 지운다.
+    const out: InspectionRecord[] = [];
+    for (const rec of records) {
+      if (inSheet(rec) && !rec.deleted && !unsent(rec) && !used.has(rec.id) && rec.result !== "없음") {
+        removed += 1;
+        out.push({ ...rec, deleted: true, sync: "synced", syncError: undefined });
+        continue;
+      }
+      out.push(rec);
+    }
+    if (!changed && !added && !removed) return;
+    state.records = out;
+    patch({ records: out });
     await persistRecords();
+    toast(`리스트에 맞춤 · ${[added ? `추가 ${added}` : "", changed ? `고침 ${changed}` : "", removed ? `지움 ${removed}` : ""].filter(Boolean).join(" · ")}`);
   });
 }

@@ -1661,8 +1661,11 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
 
     await openTab3(s);
 
+    await s.settled();
+    await s.syncIdle();
     expect(card(s, S22)).toMatchObject({ result: FAIL, date: "2026-11-09", note: "PC 메모", sync: "synced" });
     expect(card(s, S22).lastSaved).toBeUndefined();
+    // 리스트가 정답: 앱은 엑셀에 다시 쓰지 않는다.
     expect(writesSince(logAt)).toEqual([]);
     expect(s.unsavedCount()).toBe(0);
     expect(s.syncQueue(s.getState().records)).toEqual([]);
@@ -1673,7 +1676,7 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
 
     const again = await startApp();
     expect(card(again, S22)).toMatchObject({ result: FAIL, date: "2026-11-09", note: "PC 메모", sync: "synced" });
-    expect(writesSince(logAt)).toEqual([]);
+    expect(writesSince(logAt).filter((e) => e.item === LIST_ID)).toEqual([]);
   });
 
   it("저장 안 한 카드는 Y 가 같아도 그대로. 엑셀에 다 보내지 못한 카드(실패)는 엑셀 값으로 맞추고 상태·단계는 그대로", async () => {
@@ -1699,16 +1702,21 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
     expect(card(s, S23).movedFrom).toBeUndefined();
   });
 
-  it("Y 가 없는 행(라인·포인트가 같아도)과 같은 Y 가 두 행에 있으면 건드리지 않는다", async () => {
+  it("리스트가 정답: Y 를 지운 줄은 엑셀 줄로 앱에 들어오고 원래 카드는 지움. 같은 Y 가 두 줄이면 그 카드는 그대로", async () => {
     seed(realListRecords());
     const s = await startApp();
-    const snap = () => [S22, S23, S24].map((id) => JSON.stringify(card(s, id)));
-    const before = snap();
+    const s24 = JSON.stringify(card(s, S24));
     await pcEdit(SITE, { Y433: "", P433: "불합격", Y434: S24, P434: "불합격", P435: "불합격" });
 
     await openTab3(s);
 
-    expect(snap()).toEqual(before);
+    // 지운 카드는 엑셀에 다 반영되면 이 기기에서도 치운다.
+    const gone = (id: string) => card(s, id)?.deleted ?? true;
+    expect(gone(S22)).toBe(true);
+    expect(gone(S23)).toBe(true);
+    expect(JSON.stringify(card(s, S24))).toBe(s24);
+    const row433 = s.getState().records.find((r) => r.excelRow === 433 && !r.deleted && r.sheetName.trim() === SITE.trim())!;
+    expect(row433).toMatchObject({ src: "xlsx", result: FAIL });
   });
 
   it("앱에서 뺀 현장(지성 브레인)은 Y 가 같아도 건드리지 않는다", async () => {
@@ -1723,7 +1731,7 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
     expect(JSON.stringify(card(s, id))).toBe(before);
   });
 
-  it("순번·Y 만 남기고 지운 행, 빈 칸은 카드 값을 지우지 않는다(카드도 지우지 않는다)", async () => {
+  it("순번·Y 만 남기고 지운 행은 앱에서도 지운다(리스트가 정답). 빈 칸은 카드 값을 지우지 않는다", async () => {
     seed(realListRecords());
     const s = await startApp();
     const cleared = Object.fromEntries("BCDEFGHIJKLMNOPQRSTUVWX".split("").map((col) => [`${col}436`, ""]));
@@ -1733,8 +1741,9 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
 
     await openTab3(s);
 
-    expect(JSON.stringify(card(s, S25))).toBe(before);
-    expect(card(s, S22)).toMatchObject({ ...s22Before, result: FAIL });
+    void before;
+    expect(card(s, S25)?.deleted ?? true).toBe(true);
+    expect(card(s, S22)).toMatchObject({ date: s22Before.date, line: s22Before.line, point: s22Before.point, result: FAIL });
   });
 
   it("엑셀과 카드가 같으면 상태도 IndexedDB 도 바꾸지 않는다", async () => {

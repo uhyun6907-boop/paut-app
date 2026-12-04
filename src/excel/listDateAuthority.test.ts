@@ -132,3 +132,42 @@ describe("리스트 탭 pullFromList", () => {
     expect(after.movedFrom).toBeUndefined();
   });
 });
+
+describe("리스트가 정답: 리스트 탭을 열면 그 시트 앱 기록을 엑셀과 똑같이", () => {
+  it("엑셀에서 지운 줄은 앱에서도 지우고, 엑셀에만 있는 줄은 앱에 넣고, 바뀐 값은 고친다. 앱은 엑셀에 쓰지 않는다", async () => {
+    const records = [...realListRecords(), ...realGmRecords()];
+    for (const r of records) r.sync = "synced";
+    getState().records.splice(0, getState().records.length, ...records);
+    const c = client();
+    const sheet = "아전 군포 PA";
+    const mine = () => getState().records.filter((r) => r.sheetName === sheet && !r.deleted);
+    const before = mine();
+    expect(before.length).toBeGreaterThan(3);
+    const sheetId = (await c.worksheetsOf(LIST_GM_ID)).find((w) => w.name.trim() === sheet)!.id;
+    // 첫 줄 지움(라인·포인트 비움), 둘째 줄 합부 고침, 맨 아래에 사람이 한 줄 넣음
+    const r0 = before[0];
+    const r1 = before[1];
+    await c.patchValues(LIST_GM_ID, sheetId, `F${r0.excelRow}:G${r0.excelRow}`, [["", ""]]);
+    await c.patchValues(LIST_GM_ID, sheetId, `P${r1.excelRow}`, [["불합격"]]);
+    const last = Math.max(...before.map((r) => r.excelRow ?? 0)) + 1;
+    await c.patchValues(LIST_GM_ID, sheetId, `E${last}:G${last}`, [[isoToExcelSerial("2026-12-03"), "GP-009-750A", "S01"]]);
+    await c.patchValues(LIST_GM_ID, sheetId, `P${last}`, [["합격"]]);
+    const res = await loadLiveList(c, graphConfig(), sheet, getState().records);
+    if (!res.ok) throw new Error(res.message);
+
+    await pullFromList(res.table, sheet);
+
+    const after = mine();
+    expect(after.find((r) => r.id === r0.id)).toBeUndefined();
+    // 10월(오래된 달) 줄: 앱 기록만 맞추고 작업일지·명세서는 다시 계산하지 않는다.
+    expect(getState().records.find((r) => r.id === r0.id)).toMatchObject({ deleted: true, sync: "synced" });
+    expect(after.find((r) => r.id === r1.id)).toMatchObject({ result: "불합격", sync: "synced" });
+    expect(after.find((r) => r.date === "2026-12-03" && r.point === "S01")).toMatchObject({ line: "GP-009-750A", result: "합격", diameter: "750A", excelRow: last, sync: "synced" });
+    expect(after.length).toBe(before.length);
+    // 다시 해도 더 바뀌지 않는다
+    const n = getState().records.length;
+    await pullFromList(res.table, sheet);
+    expect(getState().records.length).toBe(n);
+  });
+});
+
