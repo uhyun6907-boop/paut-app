@@ -23,6 +23,7 @@ import {
   applyListRowMove,
   dayStaffOn,
   deleteSavedRecord,
+  applyListRead,
   getState,
   graphReadOk,
   liveListClient,
@@ -38,6 +39,7 @@ import {
 } from "../store/session";
 import { FAIL, type InspectionRecord } from "../domain/types";
 import { cachedRead } from "../excel/readCache";
+import { listRowsFromTable } from "../excel/listRows";
 import { excelWritesAllowed } from "../sync/excelGate";
 import { GRAPH_TIMEOUT_TEXT, GraphError, type GraphClient } from "../sync/graph";
 import { isLoginError, isLoginFailureText } from "../sync/authState";
@@ -548,7 +550,7 @@ export function ListScreen() {
         const aimed = liveTarget(site, getState().records);
         const key = `list:${aimed.book}:${aimed.sheetName.trim()}`;
         try {
-          return await cachedRead(key, {
+          const res = await cachedRead(key, {
             force: keep,
             probe: async () => {
               const { client } = liveListClient();
@@ -561,6 +563,8 @@ export function ListScreen() {
             if (!res.ok) throw Object.assign(new Error(res.message), { result: res });
             return { value: res, etag: res.table.eTag, itemId: res.table.itemId };
           });
+          applyListRead(res.table.book, res.table.sheetName, listRowsFromTable(res.table.rows));
+          return res;
         } catch (error) {
           const result = (error as { result?: Awaited<ReturnType<typeof readLiveList>> }).result;
           if (result) return result;

@@ -22,6 +22,7 @@ import {
   rememberBaseline,
   rememberWork,
   restoreStatementOwnership,
+  sheetMates,
   sheetNameFor,
   statementOwnership,
   statementSkipReason,
@@ -40,7 +41,8 @@ import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuth
 import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT } from "../sync/timeout";
 import { listBookOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
-import { mergeListChecks } from "../excel/listCheck";
+import { checkListRows, mergeListChecks, replaceSheetChecks } from "../excel/listCheck";
+import type { ListPointRow } from "../domain/listCards";
 import { defaultDayType } from "../excel/iljiBook";
 import { kvGet, kvSet } from "./db";
 import { aggregateSteps } from "./syncStatus";
@@ -1003,7 +1005,7 @@ function applyOutcome(pending: InspectionRecord[], outcome: GraphSyncOutcome): v
       rec.syncError = undefined;
     }
   }
-  // 리스트 숫자 점검: 이번에 다시 본 날짜·라인은 새 결과로, 안 본 것은 지난 결과를 그대로 남긴다(맞을 때까지 계속 보임).
+  // 리스트 숫자 점검: 이번에 다시 본 날짜는 새 결과로, 안 본 것은 지난 결과를 그대로 남긴다(맞을 때까지 계속 보임).
   outcome.report.listChecks = mergeListChecks(state.syncReport?.listChecks, outcome.report.listChecked, outcome.report.listChecks);
   outcome.report.listChecked = undefined;
   state.syncReport = outcome.report;
@@ -1011,6 +1013,20 @@ function applyOutcome(pending: InspectionRecord[], outcome: GraphSyncOutcome): v
   void kvSet("syncReport", outcome.report);
   const failed = SYNC_FILES.filter((f) => outcome.report.files[f].status === "error").map((f) => SYNC_FILE_LABEL[f]);
   if (failed.length) toast(`${failed.join("·")} 반영 실패 · 위의 '다시 시도'를 누르세요`);
+}
+
+/** 리스트 한 시트를 읽은 뒤: 그 시트의 점검을 다시 해 지난 결과를 모두 바꾼다. 엑셀에는 쓰지 않는다. */
+export function applyListRead(book: ListBookKind, sheetName: string, rows: ListPointRow[]): void {
+  const sheet = sheetName.trim();
+  const recs = sheetMates(state.records, book, sheet);
+  const { issues } = checkListRows(sheet, rows, recs, recs);
+  const prev = state.syncReport?.listChecks ?? [];
+  const listChecks = replaceSheetChecks(prev, sheet, issues);
+  if (JSON.stringify(listChecks) === JSON.stringify(prev)) return;
+  const report: SyncReport = { ...(state.syncReport ?? { at: Date.now(), files: emptyFiles() }), listChecks };
+  state.syncReport = report;
+  patch({ syncReport: report });
+  void kvSet("syncReport", report);
 }
 
 /** 리스트 숫자 점검 알림을 '확인함'으로 닫는다. */

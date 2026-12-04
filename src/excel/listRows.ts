@@ -16,7 +16,7 @@ export function listRowsFromTable(rows: LiveRow[]): ListPointRow[] {
     const line = text("F");
     const point = text("G");
     if (!date || !line || !point) continue;
-    out.push({ date, line, point, result: normalizeResult(text("P")) });
+    out.push({ date, line, point, result: normalizeResult(text("P")), note: text("S") });
   }
   return out;
 }

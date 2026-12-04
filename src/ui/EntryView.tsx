@@ -52,6 +52,7 @@ import {
   saveAbsent,
   savePoint,
   addSite,
+  applyListRead,
   selectSite,
   setLineDrafts,
   unsavedEdits,
@@ -153,7 +154,9 @@ export function EntryView() {
       if (!res.ok) throw new Error(res.message);
       return { value: res.table, etag: res.table.eTag, itemId: res.table.itemId };
     }).then((table) => {
-      if (!cancel) setExcelCards({ site, rows: listRowsFromTable(table.rows), mock: false, loadedAt: Date.now() });
+      const rows = listRowsFromTable(table.rows);
+      applyListRead(table.book, table.sheetName, rows);
+      if (!cancel) setExcelCards({ site, rows, mock: false, loadedAt: Date.now() });
     }).catch(() => undefined);
     return () => { cancel = true; };
   }, [mockQuery, session.config.syncMode, site]);
@@ -505,22 +508,11 @@ export function EntryView() {
               event.preventDefault();
             }}
           >
-            {excelCards ? excelCards.map((card) => card.checked ? (
+            {excelCards ? excelCards.map((card) => (
               <div key={card.point} className={`pcard ${card.result === "불합격" ? "fail" : "pass"} saved`} data-point={card.point} data-state="saved" data-checked="1" aria-label={`${card.point} ${card.reinspect ? "재검사" : card.result} 엑셀`}>
                 {card.reinspect && <em className="re">재</em>}
                 <b>{card.point}</b>
               </div>
-            ) : (
-              <PointCard
-                key={card.point}
-                label={card.point}
-                paintKey={`excel:${card.point}`}
-                state="draft"
-                caption="미입력"
-                re={false}
-                onTap={() => { void savePoint(PASS, card.point); }}
-                onLong={() => undefined}
-              />
             )) : cards.map((card) => card.kind === "saved" ? (
               <SavedCard key={card.key} rec={card.rec} re={card.re} />
             ) : card.kind === "record" ? (
