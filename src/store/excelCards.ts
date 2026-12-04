@@ -1,15 +1,10 @@
-/**
- * 입력 탭이 보는 엑셀 리스트 행. 읽기 결과(또는 mock)만 넣고, 카드는 여기서 체크를 정한다.
- */
 import { useSyncExternalStore } from "react";
 import type { ListPointRow } from "../domain/listCards";
 
-export interface ExcelCardSource {
-  site: string;
-  rows: ListPointRow[];
-  mock: boolean;
-  loadedAt: number;
-}
+export type ExcelCardSource =
+  | { site: string; status: "loading" }
+  | { site: string; status: "loaded"; rows: ListPointRow[]; mock: boolean; loadedAt: number }
+  | { site: string; status: "failed"; reason: string; mock: boolean };
 
 let source: ExcelCardSource | null = null;
 const listeners = new Set<() => void>();
