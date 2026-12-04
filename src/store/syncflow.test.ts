@@ -1719,6 +1719,22 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
     expect(row433).toMatchObject({ src: "xlsx", result: FAIL });
   });
 
+  it("앱을 켤 때 모든 현장 리스트를 읽어 앱 기록을 엑셀과 똑같이 맞춘다(엑셀에는 쓰지 않음)", async () => {
+    seed(realListRecords());
+    const s = await startApp();
+    await pcEdit(SITE, { P433: "불합격", F434: "", G434: "" });
+    const logAt = drive.log.length;
+    const c = await s.mirrorAllLists();
+    await s.settled();
+    expect(c.changed).toBeGreaterThanOrEqual(1);
+    expect(c.removed).toBeGreaterThanOrEqual(1);
+    expect(card(s, S22)).toMatchObject({ result: FAIL });
+    expect(card(s, S23)?.deleted ?? true).toBe(true);
+    expect(writesSince(logAt)).toEqual([]);
+    // 다시 해도 바뀌지 않는다
+    expect(await s.mirrorAllLists()).toEqual({ added: 0, changed: 0, removed: 0 });
+  });
+
   it("앱에서 뺀 현장(지성 브레인)은 Y 가 같아도 건드리지 않는다", async () => {
     seed(realListRecords());
     const s = await startApp();

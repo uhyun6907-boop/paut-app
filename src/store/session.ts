@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { latestLine } from "../domain/history";
 import { guessIljiColumn, defaultMappings, defaultWeldLengths, isRemovedSite } from "../domain/mapping";
 import { canonicalPoint, fmtPoint, mirrorPoint, parsePoint } from "../domain/point";
-import { excelRowPatch, normalizeResult, type LiveTable } from "../excel/liveList";
+import { excelRowPatch, liveTarget, loadLiveList, normalizeResult, type LiveTable } from "../excel/liveList";
 import { diameterFromLine } from "../domain/size";
 import { monthDay, todayISO } from "../domain/dates";
 import type { AppConfig, DayMeta, DayStaff, DraftCard, LastCommit, SavedRecord, DriveFile, FileSteps, InspectionRecord, ListBookKind, ResultKind, SiteMapping, SyncFile, SyncReport } from "../domain/types";
@@ -1116,8 +1116,12 @@ async function doInit(): Promise<void> {
     if (redirected?.error && !redirected.account) toast(redirected.error);
     await checkWorkDate();
     // 다시 켜면: 대기·실패를 보내고, OneDrive 모드면 이미 리스트에 들어간 앱 기록 중 작업일지·명세서에 빠진 것도 채운다.
-    if (config.syncMode === "graph") requestSync({ backfill: true });
-    else if (jobs().length) requestSync();
+    if (config.syncMode === "graph") {
+      requestSync({ backfill: true });
+      // 보낼 것을 다 보낸 뒤 모든 현장 리스트를 읽어 앱 기록을 엑셀과 똑같이 맞춘다(리스트가 정답).
+      // (테스트는 요청 기록을 따지므로 자동으로는 돌리지 않고, 따로 부른다.)
+      if (!import.meta.env.VITEST) void syncIdle().then(() => mirrorAllLists()).catch(() => undefined);
+    } else if (jobs().length) requestSync();
   } catch (error) {
     patch({ ready: true, error: error instanceof Error ? error.message : "기록을 불러오지 못했습니다." });
   }
@@ -2631,9 +2635,16 @@ export function adoptIljiDays(rows: (StaffEdit & { date: string; dayType: string
  * 앱은 엑셀에 쓰지 않는다(작업일지·명세서도 다시 쓰지 않음 — 엑셀 쓰기는 봇 몫). 아직 안 보낸 기록(미저장·대기·실패·보내는 중)은 건드리지 않는다. 같은 Y 가 두 줄인 기록도 그대로 둔다.
  * 잘못 읽어 시트가 비어 보이면(앱이 아는 줄이 3개 이상인데 읽은 줄이 0) 아무것도 지우지 않는다.
  */
-export function pullFromList(table: LiveTable, site: string): Promise<void> {
+export interface PullCounts {
+  added: number;
+  changed: number;
+  removed: number;
+}
+
+export function pullFromList(table: LiveTable, site: string, quiet = false): Promise<PullCounts> {
+  const none: PullCounts = { added: 0, changed: 0, removed: 0 };
   return enqueue(async () => {
-    if (isRemovedSite(site)) return;
+    if (isRemovedSite(site)) return none;
     const text = (row: LiveTable["rows"][number], col: string) => String(row.cells.find((c) => c.col === col)?.value ?? "").trim();
     const entries = table.rows.filter((row) => text(row, "F") && text(row, "G"));
     const yCount = new Map<string, number>();
@@ -2644,7 +2655,7 @@ export function pullFromList(table: LiveTable, site: string): Promise<void> {
     const inSheet = (r: InspectionRecord) => listBookOf(r) === table.book && listSheetOf(r) === table.sheetName.trim() && !isRemovedSite(r.site);
     const unsent = (r: InspectionRecord) => r.sync === "local" || r.sync === "syncing" || r.sync === "pending" || r.sync === "error";
     const known = state.records.filter((r) => inSheet(r) && !r.deleted && !unsent(r));
-    if (!entries.length && known.length >= 3) return;
+    if (!entries.length && known.length >= 3) return none;
 
     const byId = new Map(state.records.map((r) => [r.id, r]));
     const used = new Set<string>();
@@ -2708,10 +2719,53 @@ export function pullFromList(table: LiveTable, site: string): Promise<void> {
       }
       out.push(rec);
     }
-    if (!changed && !added && !removed) return;
+    if (!changed && !added && !removed) return none;
     state.records = out;
     patch({ records: out });
     await persistRecords();
-    toast(`리스트에 맞춤 · ${[added ? `추가 ${added}` : "", changed ? `고침 ${changed}` : "", removed ? `지움 ${removed}` : ""].filter(Boolean).join(" · ")}`);
+    if (!quiet) toast(pullText({ added, changed, removed }));
+    return { added, changed, removed };
   });
+}
+
+function pullText(c: PullCounts): string {
+  return `리스트에 맞춤 · ${[c.added ? `추가 ${c.added}` : "", c.changed ? `고침 ${c.changed}` : "", c.removed ? `지움 ${c.removed}` : ""].filter(Boolean).join(" · ")}`;
+}
+
+let mirroring = false;
+
+/**
+ * 모든 현장 리스트를 OneDrive 에서 읽어 앱 기록을 엑셀과 똑같이 맞춘다(리스트가 정답). 앱을 켤 때 보낼 것을 다 보낸 뒤 한 번.
+ * 엑셀에는 쓰지 않는다. 시트가 없거나 못 읽은 현장은 건너뛴다. 돌려준 값: 바뀐 수 합계.
+ */
+export async function mirrorAllLists(): Promise<PullCounts> {
+  const total: PullCounts = { added: 0, changed: 0, removed: 0 };
+  if (mirroring || state.config.syncMode !== "graph" || !state.online || state.loginNeeded) return total;
+  const { client } = liveListClient();
+  if (!client) return total;
+  mirroring = true;
+  try {
+    const names = [...new Set([...state.config.mappings.map((m) => m.site), ...state.records.map((r) => r.site)])].filter((site) => site && !isRemovedSite(site));
+    const seen = new Set<string>();
+    for (const site of names) {
+      const aim = liveTarget(site, state.records);
+      const key = `${aim.book}|${aim.sheetName.trim()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const res = await loadLiveList(client, state.config, site, state.records);
+        if (!res.ok) continue;
+        const c = await pullFromList(res.table, site, true);
+        total.added += c.added;
+        total.changed += c.changed;
+        total.removed += c.removed;
+      } catch (error) {
+        console.warn(`리스트 맞추기 실패: ${site}`, error);
+      }
+    }
+    if (total.added || total.changed || total.removed) toast(pullText(total));
+    return total;
+  } finally {
+    mirroring = false;
+  }
 }
