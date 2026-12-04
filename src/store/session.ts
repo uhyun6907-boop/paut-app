@@ -38,7 +38,7 @@ import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuth
 import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT } from "../sync/timeout";
 import { listBookOf, listSheetOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
-import { mergeListChecks } from "../excel/listCheck";
+import { checkListRows, mergeListChecks } from "../excel/listCheck";
 import { defaultDayType } from "../excel/iljiBook";
 import { kvGet, kvSet } from "./db";
 import { aggregateSteps } from "./syncStatus";
@@ -2447,11 +2447,18 @@ export function bindOnline(): () => void {
     if (navigator.onLine) requestSync();
   };
   const off = () => patch({ online: false });
+  // 아이폰은 앱을 닫아도 메모리에 남겨 두므로 '켤 때'만으로는 부족하다: 화면으로 돌아올 때마다 리스트에 맞춘다(1분에 한 번까지).
+  const back = () => {
+    if (document.visibilityState !== "visible" || Date.now() - lastMirrorAt < 60_000) return;
+    void syncIdle().then(() => mirrorAllLists()).catch(() => undefined);
+  };
   window.addEventListener("online", on);
   window.addEventListener("offline", off);
+  document.addEventListener("visibilitychange", back);
   return () => {
     window.removeEventListener("online", on);
     window.removeEventListener("offline", off);
+    document.removeEventListener("visibilitychange", back);
   };
 }
 
@@ -2719,10 +2726,14 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
       }
       out.push(rec);
     }
-    if (!changed && !added && !removed) return none;
+    if (!changed && !added && !removed) {
+      recheckSheetWarnings(table);
+      return none;
+    }
     state.records = out;
     patch({ records: out });
     await persistRecords();
+    recheckSheetWarnings(table);
     if (!quiet) toast(pullText({ added, changed, removed }));
     return { added, changed, removed };
   });
@@ -2733,6 +2744,30 @@ function pullText(c: PullCounts): string {
 }
 
 let mirroring = false;
+let lastMirrorAt = 0;
+
+/**
+ * 리스트를 읽은 뒤 그 시트의 「리스트 숫자 확인」 경고를 다시 센다. 앱 기록을 리스트에 맞춘 뒤라 남는 것은 엑셀 안의 중복뿐.
+ * 예전 판(라인 없는 경고 포함)이 남긴 경고도 그 날짜를 다시 세어 맞으면 지운다.
+ */
+function recheckSheetWarnings(table: LiveTable): void {
+  const sheet = table.sheetName.trim();
+  const prev = state.syncReport?.listChecks ?? [];
+  const sheetOf = (key: string) => key.split("|")[0].trim();
+  const old = prev.filter((c) => sheetOf(c.key) === sheet);
+  if (!old.length) return;
+  const dates = new Set(old.map((c) => c.key.split("|")[1]));
+  const recs = state.records.filter((r) => !r.deleted && listBookOf(r) === table.book && listSheetOf(r) === sheet);
+  const cell = (row: LiveTable["rows"][number], col: string) => row.cells.find((c) => c.col === col)?.value;
+  const rows = table.rows.map((row) => ({ row: row.row, date: cell(row, "E"), line: cell(row, "F"), point: cell(row, "G") }));
+  const { issues } = checkListRows(sheet, rows, recs.filter((r) => dates.has(r.date)), recs);
+  const listChecks = [...prev.filter((c) => sheetOf(c.key) !== sheet), ...issues];
+  if (JSON.stringify(listChecks) === JSON.stringify(prev)) return;
+  const report: SyncReport = { ...(state.syncReport ?? { at: Date.now(), files: emptyFiles() }), listChecks };
+  state.syncReport = report;
+  patch({ syncReport: report });
+  void kvSet("syncReport", report);
+}
 
 /**
  * 모든 현장 리스트를 OneDrive 에서 읽어 앱 기록을 엑셀과 똑같이 맞춘다(리스트가 정답). 앱을 켤 때 보낼 것을 다 보낸 뒤 한 번.
@@ -2744,6 +2779,7 @@ export async function mirrorAllLists(): Promise<PullCounts> {
   const { client } = liveListClient();
   if (!client) return total;
   mirroring = true;
+  lastMirrorAt = Date.now();
   try {
     const names = [...new Set([...state.config.mappings.map((m) => m.site), ...state.records.map((r) => r.site)])].filter((site) => site && !isRemovedSite(site));
     const seen = new Set<string>();

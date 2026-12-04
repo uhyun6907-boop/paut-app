@@ -1735,6 +1735,20 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
     expect(await s.mirrorAllLists()).toEqual({ added: 0, changed: 0, removed: 0 });
   });
 
+  it("리스트에 맞춘 뒤 그 시트의 예전 경고(라인 없는 옛 판 경고 포함)는 다시 세어 맞으면 지우고, 엑셀 안의 중복만 남긴다", async () => {
+    seed(realListRecords());
+    const s = await startApp();
+    const date = card(s, S22).date;
+    const sheet = SITE.trim();
+    const report = s.getState().syncReport ?? { at: 1, files: { list: { status: "idle" }, ilji: { status: "idle" }, statement: { status: "idle" } } };
+    s.getState().syncReport = { ...report, listChecks: [{ key: `${sheet}|${date}`, text: "옛 경고" }, { key: `다른 시트|${date}`, text: "다른 시트 경고" }] } as never;
+    await s.mirrorAllLists();
+    await s.settled();
+    const texts = (s.getState().syncReport?.listChecks ?? []).map((c) => c.text);
+    expect(texts).not.toContain("옛 경고");
+    expect(texts).toContain("다른 시트 경고");
+  });
+
   it("앱에서 뺀 현장(지성 브레인)은 Y 가 같아도 건드리지 않는다", async () => {
     seed(realListRecords());
     const s = await startApp();
