@@ -86,7 +86,9 @@ describe("군포·마전 리스트 백필(마전·아전 기록이 없던 문제
 
     const all = [...realListRecords(), ...realGmRecords(), ...recs];
     const out = await syncGraph({ client: client(drive), jobs: recs.filter(isJob), all, config: graphConfig(), meta: meta(), backfill: true, sleep: async () => undefined });
-    expect(out.report.lists?.listGm).toMatchObject({ status: "ok", count: 7 });
+    expect(out.report.lists?.listGm).toMatchObject({ status: "ok", count: 6 });
+    // 지성 군포 S07: 보낸 것으로 표시됐는데 리스트에 없음 → 리스트가 정답이라 다시 쓰지 않고 이 기기에서 지운다.
+    expect(out.pulled).toContainEqual({ id: recs[7].id, patch: { deleted: true, sync: "synced", syncError: undefined } });
     // 평택 리스트: Y열 확인(읽기)만, 쓰기 없음 · 내용 그대로
     expect(drive.requests((e) => e.item === LIST_ID && e.method === "PATCH")).toHaveLength(0);
     const py = drive.files(LIST_ID);
@@ -100,7 +102,7 @@ describe("군포·마전 리스트 백필(마전·아전 기록이 없던 문제
     const fresh = (rows: typeof after.mj, n: number) => rows.slice(n).map((r) => `${r.row} ${r.date} ${r.point} ${r.result}`);
     expect(fresh(after.mj, before.mj.length)).toEqual(["314 2026-11-10 S01 합격", "315 2026-11-10 S02 합격", "316 2026-11-10 R01 불합격", "317 2026-11-11 R01 합격"]);
     expect(fresh(after.aj, before.aj.length)).toEqual(["40 2026-11-05 S17 합격", "41 2026-11-05 R17 합격"]);
-    expect(fresh(after.gp, before.gp.length)).toEqual(["134 2026-11-06 S07 합격"]);
+    expect(fresh(after.gp, before.gp.length)).toEqual([]);
     // 10/27 R16 은 손으로 적힌 행(39)과 같아 새로 쓰지 않음
     expect(recs[6].excelRow).toBe(39);
     expect(recs[6].steps?.list?.status).toBe("done");

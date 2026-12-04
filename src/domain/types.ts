@@ -156,6 +156,8 @@ export interface DayMeta {
   lastCommit?: LastCommit;
   /** 그날·현장별 검사자·시간(`YYYY-MM-DD|현장`). 같은 날 다른 사람이 다른 현장을 따로 저장하면 각자 값 — 작업일지에 다른 줄로 쓴다. */
   siteStaff?: Record<string, DayStaff>;
+  /** 「기록 다 지우고 리스트에서 새로 받기」를 한 판(한 번만 자동으로 한다). */
+  listResetOn?: string;
   /** 저장 기록(최근 것 먼저, 최대 COMMIT_HISTORY 개). 저장 기록 탭에서 덩어리째 보고 취소한다. */
   commits?: LastCommit[];
   /** 작업 날짜를 마지막으로 오늘과 맞춰 본 날. 이 날이 지나기 전에는 작업 날짜를 저절로 바꾸지 않는다. */

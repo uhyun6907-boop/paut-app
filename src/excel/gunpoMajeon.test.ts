@@ -486,8 +486,9 @@ describe("엑셀에서 지운 앱 줄(실제: 11/17 아전 군포 중복 S06·R1
     expect(out.pulled).toContainEqual({ id: sent[1].id, patch: { deleted: true, sync: "synced", syncError: undefined } });
     const after = parseListWorkbook(d.files(LIST_GM_ID), "listGm").flatMap((s) => s.records);
     expect(after.filter((r) => r.date === "2026-11-17" && r.point === "S08")).toHaveLength(0);
-    // 11/18 GP-003: 그날 그 라인 줄이 통째로 없음 → 예전처럼 다시 씀
-    expect(after.filter((r) => r.date === "2026-11-18" && r.point === "S01")).toHaveLength(1);
+    // 11/18 GP-003: 그날 그 라인 줄이 통째로 없어도 리스트가 정답 → 다시 쓰지 않고 이 기기에서 지운다.
+    expect(after.filter((r) => r.date === "2026-11-18" && r.point === "S01")).toHaveLength(0);
+    expect(out.pulled).toContainEqual({ id: sent[3].id, patch: { deleted: true, sync: "synced", syncError: undefined } });
   });
 });
 

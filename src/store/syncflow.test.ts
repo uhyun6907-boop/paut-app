@@ -366,7 +366,7 @@ describe("Microsoft 로그인이 끊겼을 때", () => {
 });
 
 describe("11/11 HJ-M-005-350A S28 이 리스트에 안 들어간 문제", () => {
-  it("보낸 것으로 표시됐지만 리스트 Y열에 앱 ID 가 없는 기록은 다시 켤 때(백필) 찾아 리스트·작업일지·명세서에 채운다", async () => {
+  it("리스트가 정답: 보낸 것으로 표시됐지만 리스트 Y열에 앱 ID 가 없는 기록은 다시 켤 때 리스트에 다시 쓰지 않고 이 기기에서 지운다", async () => {
     const all = realListRecords();
     const s28 = rec("S28", PASS, {
       date: "2026-11-11",
@@ -375,18 +375,11 @@ describe("11/11 HJ-M-005-350A S28 이 리스트에 안 들어간 문제", () => 
     });
     seed([...all, s28]);
     const s = await startApp();
-    const row = parseListWorkbook(drive.files(LIST_ID))
-      .flatMap((x) => x.records)
-      .find((r) => r.id === s28.id);
-    expect(row).toMatchObject({ excelRow: 440, date: "2026-11-11", line: "HJ-M-005-350A", point: "S28", result: PASS });
-    expect(iljiDayRow("2026-11-11")).toMatchObject({ J: "350A", K: "8" });
-    expect(readStatement(drive.files(STMT_ID), "드림합정26.11").paut.map((p) => [p.date, p.count])).toEqual([["2026-11-11", 8]]);
-    expect(s.getState().records.find((r) => r.id === s28.id)).toMatchObject({ sync: "synced", excelRow: 440 });
-
-    // 다시 켜도 늘지 않는다.
+    expect(listIds()).not.toContain(s28.id);
+    expect(s.getState().records.find((r) => r.id === s28.id && !r.deleted)).toBeUndefined();
+    // 다시 켜도 다시 쓰지 않는다.
     await startApp();
-    expect(listIds().filter((id) => id === s28.id)).toHaveLength(1);
-    expect(iljiDayRow("2026-11-11")).toMatchObject({ K: "8" });
+    expect(listIds()).not.toContain(s28.id);
   });
 
   it("지난 날 '미저장'으로 남은 기록은 다시 켜도 보내지 않고 미저장으로 남는다. 저장을 누르면 그때 보낸다", async () => {
@@ -1747,6 +1740,24 @@ describe("엑셀이 기준: 리스트 탭이 엑셀을 새로 읽으면 Y(앱 ID
     const texts = (s.getState().syncReport?.listChecks ?? []).map((c) => c.text);
     expect(texts).not.toContain("옛 경고");
     expect(texts).toContain("다른 시트 경고");
+  });
+
+  it("기록 다 지우고 리스트에서 새로 받기: 앱 기록은 두 리스트 그대로, 저장 안 한 입력은 남기고, 엑셀에는 쓰지 않는다", async () => {
+    const junk = rec("S99", PASS, { date: "2026-11-11", sync: "synced", steps: { list: { status: "done", at: 1 } } });
+    const unsaved = rec("S98", PASS, { date: "2026-11-12", sync: "local" });
+    seed([...realListRecords(), junk, unsaved]);
+    const s = await startApp();
+    const logAt = drive.log.length;
+    const n = await s.resetFromLists();
+    expect(n).toBeGreaterThan(100);
+    const recs = s.getState().records;
+    expect(recs.find((r) => r.id === junk.id)).toBeUndefined();
+    expect(recs.find((r) => r.id === unsaved.id)?.sync).toBe("local");
+    expect(recs.filter((r) => r.sheetName.trim() === SITE.trim()).length).toBeGreaterThan(10);
+    expect(new Set(recs.map((r) => r.id)).size).toBe(recs.length);
+    expect(writesSince(logAt)).toEqual([]);
+    await s.syncIdle();
+    expect(writesSince(logAt)).toEqual([]);
   });
 
   it("앱에서 뺀 현장(지성 브레인)은 Y 가 같아도 건드리지 않는다", async () => {

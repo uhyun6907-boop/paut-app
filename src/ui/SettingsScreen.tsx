@@ -4,7 +4,7 @@ import { ILJI_COLUMNS, LIST_GM_FILE, STATEMENT_AJ_FILE, type AppConfig, type Dri
 import { hiddenInPicker, listChildren, searchDrive, siblingsOf, type DriveItem } from "../sync/graph";
 import { accessToken, redirectUri, resolveClientId } from "../sync/msal";
 import { backendEnabled, backendLogin, chooseRelay } from "../sync/backend";
-import { resetSamples, saveConfig, signIn, signOut, useOneDriveFile, useSession } from "../store/session";
+import { resetFromLists, resetSamples, saveConfig, signIn, signOut, useOneDriveFile, useSession } from "../store/session";
 import type { BookKind } from "../excel/engine";
 import { settingsAuthModel } from "../store/syncStatus";
 
@@ -301,6 +301,15 @@ export function SettingsScreen() {
       </div>
 
       <button className="btn primary block" type="button" disabled={!dirty} onClick={() => void saveConfig(draft)}>설정 저장</button>
+      <button
+        className="btn danger block"
+        type="button"
+        onClick={() => {
+          if (window.confirm("앱 기록을 다 지우고 OneDrive 리스트(평택, 군포·마전)에서 새로 받을까요?\n엑셀은 바꾸지 않습니다. 저장 안 한 입력은 남깁니다.")) void resetFromLists();
+        }}
+      >
+        기록 다 지우고 리스트에서 새로 받기
+      </button>
       <button className="btn danger block" type="button" onClick={() => void resetSamples()}>샘플 통합 문서로 되돌리기</button>
 
       <div className="card" style={{ marginTop: 16 }}>

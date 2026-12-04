@@ -1120,7 +1120,16 @@ async function doInit(): Promise<void> {
       requestSync({ backfill: true });
       // 보낼 것을 다 보낸 뒤 모든 현장 리스트를 읽어 앱 기록을 엑셀과 똑같이 맞춘다(리스트가 정답).
       // (테스트는 요청 기록을 따지므로 자동으로는 돌리지 않고, 따로 부른다.)
-      if (!import.meta.env.VITEST) void syncIdle().then(() => mirrorAllLists()).catch(() => undefined);
+      if (!import.meta.env.VITEST) {
+        void syncIdle()
+          .then(async () => {
+            // 한 번만: 기록을 다 지우고 리스트에서 새로 받는다(2026-12-04 요청). 그 뒤로는 켤 때마다 리스트에 맞춘다.
+            if (state.meta.listResetOn !== LIST_RESET_VERSION && state.online && !state.loginNeeded) {
+              if ((await resetFromLists()) >= 0) await updateMeta({ listResetOn: LIST_RESET_VERSION });
+            } else await mirrorAllLists();
+          })
+          .catch(() => undefined);
+      }
     } else if (jobs().length) requestSync();
   } catch (error) {
     patch({ ready: true, error: error instanceof Error ? error.message : "기록을 불러오지 못했습니다." });
@@ -2373,6 +2382,57 @@ export async function reimportLocal(kind: BookKind, bytes: Uint8Array): Promise<
   toast("파일을 반영했습니다");
 }
 
+/**
+ * 기록 다 지우고 리스트에서 새로 받기(리스트가 정답). OneDrive 의 두 리스트 파일(평택, 군포·마전)을 받아 그 줄을 그대로 앱 기록으로 만든다.
+ * - 저장 안 한 입력·아직 엑셀에 안 들어간 기록(미저장·대기·실패·보내는 중)은 지우지 않고 남긴다.
+ * - 같은 앱 ID(Y)가 두 줄에 있으면 둘째 줄부터는 엑셀 줄로 받는다(한 기록으로 합쳐 세지 않게).
+ * - 받은 기록은 이미 엑셀에 있으므로 작업일지·명세서에도 다시 쓰지 않는다. 「리스트 숫자 확인」 경고도 비운다.
+ * 돌려준 값: 받은 기록 수(못 받으면 -1, 엑셀은 그대로).
+ */
+export function resetFromLists(): Promise<number> {
+  return enqueue(async () => {
+    const { client, reason } = liveListClient();
+    if (!client) {
+      toast(reason);
+      return -1;
+    }
+    const at = Date.now();
+    const fresh: InspectionRecord[] = [];
+    const seen = new Set<string>();
+    try {
+      for (const book of ["list", "listGm"] as const) {
+        const file = fileOf(state.config, book);
+        if (!file?.id && !file?.name) continue;
+        await client.refreshToken();
+        const got = await client.withFile(file, (id) => client.download(id));
+        if (got.file.id !== file.id) await rememberFile(book, got.file);
+        for (const rec of parseListWorkbook(unzipXlsx(got.value), book).flatMap((x) => x.records)) {
+          if (isRemovedSite(rec.site)) continue;
+          if (seen.has(rec.id)) Object.assign(rec, { id: `xlsx:${rec.sheetName}:${rec.excelRow}`, src: "xlsx" });
+          seen.add(rec.id);
+          fresh.push({ ...rec, sync: "synced", steps: { list: { status: "done", at }, ilji: { status: "done", at }, statement: { status: "done", at } } });
+        }
+      }
+    } catch (error) {
+      toast(`리스트를 받지 못해 그대로 둡니다 — ${error instanceof Error ? error.message : String(error)}`);
+      return -1;
+    }
+    if (!fresh.length) {
+      toast("리스트가 비어 보여 그대로 둡니다");
+      return -1;
+    }
+    const keep = state.records.filter((r) => !r.deleted && (r.sync === "local" || r.sync === "pending" || r.sync === "error" || r.sync === "syncing") && !seen.has(r.id));
+    state.records = [...fresh, ...keep];
+    const report = state.syncReport ? { ...state.syncReport, listChecks: [] } : state.syncReport;
+    state.syncReport = report;
+    patch({ records: [...state.records], syncReport: report });
+    await persistRecords();
+    if (report) await kvSet("syncReport", report);
+    toast(`리스트에서 새로 받음 · ${fresh.length}개${keep.length ? ` (저장 안 한 ${keep.length}개는 그대로)` : ""}`);
+    return fresh.length;
+  });
+}
+
 export async function resetSamples(): Promise<void> {
   const bytes = {
     list: await fetchBytes(SAMPLE.list),
@@ -2744,6 +2804,8 @@ function pullText(c: PullCounts): string {
 }
 
 let mirroring = false;
+/** 이 값이 바뀌면 앱을 켤 때 한 번 「기록 다 지우고 리스트에서 새로 받기」를 한다. */
+const LIST_RESET_VERSION = "2026-12-04";
 let lastMirrorAt = 0;
 
 /**
