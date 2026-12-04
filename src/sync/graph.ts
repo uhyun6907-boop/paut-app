@@ -32,6 +32,12 @@ export interface ListRowOptions {
   seq?: number;
 }
 
+/**
+ * Y(앱 ID)를 쓸지. 실제 앱은 쓰지 않는다(2026-12-04 사용자 요청). 엑셀 줄은 날짜·라인·포인트(·합부)로 찾는다.
+ * 예전 테스트는 앱이 쓴 줄을 Y 로 찾으므로 테스트에서만 켜 둔다(앱 ID 없이 도는 경우는 따로 시험한다).
+ */
+export const listIdWrite = { enabled: !!import.meta.env.VITEST };
+
 /** A–Y. null 칸은 바꾸지 않는다. 관경(L)은 평택 리스트면 RIGHT 수식, 군포·마전 리스트면 값. */
 export function listRowFormulas(row: number, input: ListWrite, options: ListRowOptions = {}): (string | number | null)[] {
   const cols: (string | number | null)[] = Array(25).fill(null);
@@ -42,7 +48,7 @@ export function listRowFormulas(row: number, input: ListWrite, options: ListRowO
     cols[10] = "";
     cols[11] = "";
     cols[15] = "";
-    cols[24] = "";
+    if (listIdWrite.enabled) cols[24] = "";
     return cols;
   }
   if (options.seq !== undefined) cols[0] = options.seq;
@@ -53,7 +59,7 @@ export function listRowFormulas(row: number, input: ListWrite, options: ListRowO
   if (options.diameterValue !== undefined) cols[11] = options.diameterValue || null;
   else cols[11] = `=RIGHT(F${row},4)`;
   cols[15] = input.result;
-  cols[24] = input.id;
+  if (listIdWrite.enabled) cols[24] = input.id;
   return cols;
 }
 

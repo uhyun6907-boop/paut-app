@@ -687,7 +687,9 @@ async function listBookStep(
       const filledF = colF.filter((row) => row?.[0] !== null && row?.[0] !== undefined && String(row[0]).trim() !== "").length;
       const filledY = colY.filter((row) => typeof row?.[0] === "string" && row[0].trim() !== "").length;
       const appRowsKnown = sheetMates(args.all, book, sheetName).filter((r) => r.src === "user" && !r.deleted && (r.excelRow ?? 0) > 0).length;
-      if ((knownRows >= 3 && filledF === 0) || (appRowsKnown >= 3 && filledY === 0)) {
+      void filledY;
+      void appRowsKnown;
+      if (knownRows >= 3 && filledF === 0) {
         throw new GraphError(502, `「${sheetName}」 시트를 비어 있는 것처럼 읽어서 쓰지 않았습니다(덮어쓰기 방지). 잠시 뒤 다시 시도하세요.`, "empty-read");
       }
       const byId = new Map<string, number>();
@@ -731,41 +733,66 @@ async function listBookStep(
         const v = verifyBySheet.get(sheetName);
         if (v) verifyBySheet.set(sheetName, v.filter((r) => !erased.has(r.id)));
       }
+      // 앱 ID 를 쓰지 않으므로 엑셀 줄은 날짜+라인+포인트로 찾는다. 한 줄은 한 기록에만 붙인다.
+      const colP = await wb.readValues(ws.id, `P6:P${LAST}`);
+      const resultAt = (r: number) => String(colP[r - 6]?.[0] ?? "").replace(/\s+/g, "");
       const plain = new Map<string, number[]>();
       colF.forEach((row, i) => {
-        const y = colY[i]?.[0];
-        if (y !== null && y !== undefined && String(y).trim() !== "") return;
         const key = rowKey(colE[i]?.[0], row?.[0], colG[i]?.[0]);
         if (key) plain.set(key, [...(plain.get(key) ?? []), 6 + i]);
       });
-      const claimPlain = (rec: InspectionRecord): number | undefined => {
-        if (rec.src !== "user" || rec.deleted) return undefined;
-        const rows = plain.get(rowKey(isoToExcelSerial(rec.date), rec.line, rec.point) ?? "");
-        return rows?.shift();
+      const taken = new Set<number>([...byId.values()]);
+      const keyRows = new Map<string, number | undefined>();
+      const keyRow = (rec: InspectionRecord): number | undefined => {
+        if (keyRows.has(rec.id)) return keyRows.get(rec.id);
+        const tries: { date: string; line: string; point: string }[] = [{ date: rec.date, line: rec.line, point: rec.point }];
+        // 고친 기록: 고치기 전 날짜·라인·포인트로도 찾는다(그 줄을 고친다).
+        if (rec.lastSaved) tries.push({ date: rec.lastSaved.date, line: rec.lastSaved.line, point: rec.lastSaved.point });
+        for (const d of rec.movedFrom ?? []) tries.push({ date: d, line: rec.line, point: rec.point });
+        // 같은 포인트가 두 줄(불합격 → 재검 합격)이면 합부가 같은 줄을 먼저 고른다.
+        const want = String(rec.lastSaved?.result ?? rec.result).replace(/\s+/g, "");
+        let found: number | undefined;
+        for (const t of tries) {
+          const rows = (plain.get(rowKey(isoToExcelSerial(t.date), t.line, t.point) ?? "") ?? []).filter((r) => !taken.has(r));
+          // 새 기록은 합부까지 같은 줄만(같은 포인트 재검 합격은 불합격 줄을 덮지 않고 새 줄). 고친·지운 기록은 합부가 달라도 그 줄.
+          const edited = !!rec.lastSaved || !!rec.movedFrom?.length || !!rec.deleted;
+          found = rows.find((r) => resultAt(r) === want) ?? (edited ? rows[0] : undefined);
+          if (found !== undefined) break;
+        }
+        if (found !== undefined) taken.add(found);
+        keyRows.set(rec.id, found);
+        return found;
       };
       // 보낸 기록인데 리스트에 그 줄(Y 앱 ID)이 없다 = 엑셀에서 지운 것. 리스트가 정답이므로 다시 쓰지 않고 이 기기에서도 지운다
       // (예전에는 다시 썼다 — 12/4 합정 R04 를 지워도 앱이 켜질 때마다 다시 써 넣음).
       for (const rec of verifyBySheet.get(sheetName) ?? []) {
         if (byId.has(rec.id) || dupIds.has(rec.id)) continue;
+        const row = keyRow(rec);
+        if (row !== undefined) {
+          check.present.add(rec.id);
+          run.excelRows.set(rec.id, row);
+          rec.excelRow = row;
+          continue;
+        }
         check.pulled.push({ id: rec.id, patch: { deleted: true, sync: "synced", syncError: undefined } });
       }
       // 이미 엑셀에 있는 행(Y 앱 ID 또는 앱 ID 없는 기존 행)은 제자리를 고치고 옮기지 않는다.
       // 새 행만 날짜 → 라인 → 포인트(S1·S2·…·S10 → R…, 재검사는 원본 바로 뒤) 순으로 마지막 행 아래에 붙인다.
-      const known = (rec: InspectionRecord) => byId.get(rec.id) ?? (rec.src === "xlsx" && rec.excelRow ? rec.excelRow : undefined);
-      const fresh: InspectionRecord[] = [];
-      for (const rec of orderForAppend(group.filter((rec) => !known(rec)))) {
-        const row = claimPlain(rec);
-        if (row === undefined) {
-          fresh.push(rec);
-          continue;
-        }
-        // 이미 손으로 적힌 같은 검사 행: 그 행은 건드리지 않고 완료로 둔다.
+      const known = (rec: InspectionRecord) => byId.get(rec.id) ?? keyRow(rec) ?? (rec.src === "xlsx" && rec.excelRow ? rec.excelRow : undefined);
+      // 이미 같은 값으로 적혀 있는 줄(손으로 적었거나 전에 보냄): 다시 쓰지 않고 완료로 둔다.
+      for (let i = group.length - 1; i >= 0; i--) {
+        const rec = group[i];
+        if (byId.has(rec.id) || rec.deleted || rec.lastSaved || rec.movedFrom?.length) continue;
+        const row = keyRow(rec);
+        if (row === undefined || resultAt(row) !== String(rec.result).replace(/\s+/g, "")) continue;
         check.present.add(rec.id);
         run.excelRows.set(rec.id, row);
         rec.excelRow = row;
         run.mark([rec], "list", "done");
         remaining.delete(rec);
+        group.splice(i, 1);
       }
+      const fresh: InspectionRecord[] = orderForAppend(group.filter((rec) => !known(rec)));
       // 날짜를 바꾼 기록이 있으면 같은 라인의 앱 행(Y)끼리 자리만 바꿔 날짜 → 라인 → 포인트 순으로 둔다.
       // 행을 끼우거나 지우지 않는다. 이번 묶음이 아닌 같은 라인 앱 행도 자리가 바뀌면 함께 다시 쓴다.
       const moves = planLineReorder(byId, sheetMates(args.all, book, sheetName));
