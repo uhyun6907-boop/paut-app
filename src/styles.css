@@ -388,8 +388,10 @@ button.mini strong { color: var(--text); font-size: 15px; font-weight: 800; }
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-user-drag: none;
 }
 .pcard.hold { box-shadow: 0 0 0 2px #007aff; }
+.edit-pills { position: fixed; z-index: 40; display: flex; gap: 6px; }
+.edit-pill.danger { background: #d70015; }
 .edit-pill {
-  position: fixed; z-index: 40; background: #1c1c1e; color: #fff;
+  position: relative; z-index: 40; background: #1c1c1e; color: #fff;
   font-size: 13px; font-weight: 800; line-height: 1; border-radius: 999px;
   padding: 8px 14px; min-height: 32px; white-space: nowrap;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);

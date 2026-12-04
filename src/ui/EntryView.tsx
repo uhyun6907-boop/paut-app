@@ -100,7 +100,7 @@ export function EntryView() {
   const [dateEdit, setDateEdit] = useState<{ id: string; point: string; date: string } | null>(null);
   const [dateDraft, setDateDraft] = useState("");
   const [rename, setRename] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [, setConfirmDelete] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   useDrill(siteOpen, () => setSiteOpen(false));
   useDrill(lineOpen, () => setLineOpen(false));
@@ -442,7 +442,20 @@ export function EntryView() {
               event.preventDefault();
             }}
           >
-            {cards.map((card) => card.kind === "saved" ? (
+            {cards.map((card) => card.kind === "saved" && card.rec.result === "없음" ? (
+              // 「없음」 카드는 저장 뒤에도 눌러서 바로 고친다(합격·리페어·미입력·삭제).
+              <PointCard
+                key={card.key}
+                label={card.rec.point}
+                paintKey={card.key}
+                date={card.rec.date ? shortDate(card.rec.date) : ""}
+                state="absent"
+                caption="없음"
+                re={card.re}
+                onTap={() => openEdit("record", card.rec.id, card.rec.point)}
+                onLong={() => openEdit("record", card.rec.id, card.rec.point)}
+              />
+            ) : card.kind === "saved" ? (
               <SavedCard key={card.key} rec={card.rec} re={card.re} />
             ) : card.kind === "record" ? (
               <PointCard
@@ -453,7 +466,7 @@ export function EntryView() {
                 state={paintedLook(card.key, { kind: "record", result: card.rec.result }) ? "pass" : recordState(card.rec)}
                 caption={paintedLook(card.key, { kind: "record", result: card.rec.result }) ? PASS : card.rec.result}
                 re={card.re}
-                onTap={() => { if (card.rec.result !== "없음") tapCard(card.key); }}
+                onTap={() => { if (card.rec.result !== "없음") tapCard(card.key); else openEdit("record", card.rec.id, card.rec.point); }}
                 onLong={() => { cancelPaint(); setHint(null); setDateDraft(card.rec.date); setDateEdit({ id: card.rec.id, point: card.rec.point, date: card.rec.date }); }}
               />
             ) : (
@@ -541,19 +554,32 @@ export function EntryView() {
       </div>
 
       {hint && (
-        <button
-          className="edit-pill"
-          type="button"
-          draggable={false}
-          style={editPillStyle(hint)}
-          onContextMenu={(event) => event.preventDefault()}
-          onClick={() => {
-            openEdit(hint.kind, hint.id, hint.point);
-            setHint(null);
-          }}
-        >
-          편집
-        </button>
+        // 회색 카드 길게 누르기: 「편집」「삭제」 두 개. 삭제는 묻지 않고 바로(회색은 쉽게 지우고 쉽게 다시 만든다).
+        <div className="edit-pills" style={editPillStyle(hint)} onContextMenu={(event) => event.preventDefault()}>
+          <button
+            className="edit-pill"
+            type="button"
+            draggable={false}
+            onClick={() => {
+              openEdit(hint.kind, hint.id, hint.point);
+              setHint(null);
+            }}
+          >
+            편집
+          </button>
+          <button
+            className="edit-pill danger"
+            type="button"
+            draggable={false}
+            onClick={() => {
+              const target = { kind: hint.kind, id: hint.id };
+              setHint(null);
+              void run(() => deleteEdit(target));
+            }}
+          >
+            삭제
+          </button>
+        </div>
       )}
 
       {session.staleWorkDate && (
@@ -617,11 +643,7 @@ export function EntryView() {
               if (e.key === "Enter") void run(() => renameEdit(edit, rename)).then(() => setEdit(null));
             }} />
             <button className="btn block" type="button" onClick={() => void run(() => renameEdit(edit, rename)).then(() => setEdit(null))}>이 번호로</button>
-            {confirmDelete ? (
-              <button className="btn danger block" type="button" onClick={() => void run(() => deleteEdit(edit)).then(() => { setConfirmDelete(false); setEdit(null); })}>정말 삭제</button>
-            ) : (
-              <button className="btn danger block" type="button" onClick={() => setConfirmDelete(true)}>삭제</button>
-            )}
+            <button className="btn danger block" type="button" onClick={() => void run(() => deleteEdit(edit)).then(() => { setConfirmDelete(false); setEdit(null); })}>삭제</button>
             <button className="btn block" type="button" onClick={() => setEdit(null)}>닫기</button>
           </div>
         </div>
