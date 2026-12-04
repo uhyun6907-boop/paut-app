@@ -564,6 +564,8 @@ export function ListScreen() {
             return { value: res, etag: res.table.eTag, itemId: res.table.itemId };
           });
           applyListRead(res.table.book, res.table.sheetName, listRowsFromTable(res.table.rows));
+          // 캐시에서 온 표여도 앱 기록을 리스트에 맞춘다(같으면 아무것도 안 바뀜).
+          if (res.ok) await pullFromList(res.table, site);
           return res;
         } catch (error) {
           const result = (error as { result?: Awaited<ReturnType<typeof readLiveList>> }).result;

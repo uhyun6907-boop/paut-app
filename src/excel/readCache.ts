@@ -1,6 +1,6 @@
 /**
  * 엑셀 읽기 캐시. 같은 파일은 새로고침 한 번에 한 번만 받고, 짧은 시간 안에는 다시 받지 않는다.
- * eTag 가 같으면 본문을 다시 받지 않는다.
+ * 「새로 불러오기」는 항상 엑셀에서 다시 읽는다.
  */
 import type { GraphClient } from "../sync/graph";
 
@@ -34,13 +34,8 @@ export async function cachedRead<T>(
     if (pending) return pending as Promise<T>;
   }
   const run = (async () => {
-    if (opts.force && hit?.etag && opts.probe) {
-      const etag = await opts.probe().catch(() => undefined);
-      if (etag && etag === hit.etag) {
-        hit.at = Date.now();
-        return hit.value;
-      }
-    }
+    // 「새로 불러오기」(force)는 항상 다시 읽는다. 파일 eTag 는 웹 엑셀에서 고친 직후 바로 바뀌지 않을 때가 있어
+    // (고친 값은 이미 보이는데 eTag 는 그대로) eTag 가 같다고 옛 표를 돌려주면 엑셀과 리스트 탭이 안 맞는다.
     const loaded = await load();
     slots.set(key, { at: Date.now(), etag: loaded.etag, itemId: loaded.itemId, value: loaded.value });
     return loaded.value;
