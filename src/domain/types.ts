@@ -185,6 +185,7 @@ export interface DayMeta {
 export interface DraftCard {
   id: string;
   point: string;
+  date: string;
   reinspectOf?: string;
 }
 

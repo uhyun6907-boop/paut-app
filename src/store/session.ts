@@ -143,6 +143,16 @@ function sameDrafts(a: Record<string, DraftCard[]>, b: Record<string, DraftCard[
   return norm(a) === norm(b);
 }
 
+function withUndatedDraftsOnWorkDate(meta: DayMeta): DayMeta {
+  const dated = (lists: Record<string, DraftCard[]>) =>
+    Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, list.map((card) => card.date ? card : { ...card, date: meta.workDate })]));
+  return {
+    ...meta,
+    draftCards: meta.draftCards && dated(meta.draftCards),
+    draftBaseline: meta.draftBaseline && Object.fromEntries(Object.entries(meta.draftBaseline).map(([site, lists]) => [site, dated(lists)])),
+  };
+}
+
 function withDraftBaseline(meta: DayMeta): DayMeta {
   const site = meta.lastSite;
   if (!site || (meta.draftBaseline && site in meta.draftBaseline)) return meta;
@@ -1118,7 +1128,7 @@ async function doInit(): Promise<void> {
       for (const kind of ["list", "ilji", "statement"] as const) await kvSet(`book:${kind}`, bytes[kind]);
     }
     const config = mergeConfig(savedConfig, inspectors, lengths, sitesOf(records));
-    const meta = { ...emptyMeta(), ...savedMeta };
+    const meta = withUndatedDraftsOnWorkDate({ ...emptyMeta(), ...savedMeta });
     const migrated = takeLegacyUnsaved(records, meta);
     if (migrated) {
       await kvSet("records", records);
@@ -1325,7 +1335,7 @@ function addReinspectDraft(parentId: string, point: string, scope: Scope): void 
   const key = draftKeyFor(parsed.prefix, scope);
   const list = state.meta.draftCards?.[key] ?? [];
   if (list.some((card) => card.reinspectOf === parentId)) return;
-  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point, reinspectOf: parentId }] };
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point, date: scope.date, reinspectOf: parentId }] };
   state.meta = { ...state.meta, draftCards };
 }
 
@@ -1338,7 +1348,7 @@ function restoreGreyCard(rec: InspectionRecord): void {
   if (list.some((card) => pointId(card.point) === pointId(rec.point))) return;
   const live = state.records.some((r) => !r.deleted && r.id !== rec.id && r.site === rec.site && r.line === rec.line && pointId(r.point) === pointId(rec.point));
   if (live) return;
-  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rec.point }] };
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rec.point, date: rec.date }] };
   state.meta = { ...state.meta, draftCards };
   const base = state.meta.draftBaseline?.[rec.site];
   if (base) state.meta = { ...state.meta, draftBaseline: { ...state.meta.draftBaseline, [rec.site]: { ...base, [key]: structuredClone(draftCards[key]) } } };
@@ -1467,7 +1477,7 @@ async function mirrorGreyDraftNow(sPoint: string): Promise<void> {
   const key = draftKeyFor("R", scope);
   const list = state.meta.draftCards?.[key] ?? [];
   if (list.some((card) => pointId(card.point) === pointId(rPoint))) return;
-  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rPoint }] };
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rPoint, date: scope.date }] };
   state.meta = { ...state.meta, draftCards };
   patch({ meta: state.meta });
   await persistMeta();

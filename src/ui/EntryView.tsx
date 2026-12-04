@@ -19,7 +19,7 @@ import {
 } from "../domain/point";
 import { isRemovedSite, mappingFor } from "../domain/mapping";
 import { mergeListAndInputCards } from "../domain/cardMerge";
-import { cardsForLine, checkedPointLabels } from "../domain/listCards";
+import { cardsForLine, checkedPointLabels, lineKey } from "../domain/listCards";
 import { monthDay, todayISO } from "../domain/dates";
 import { FAIL, PASS, type DraftCard, type InspectionRecord } from "../domain/types";
 import { fileOf } from "../excel/engine";
@@ -409,14 +409,14 @@ export function EntryView() {
       const key = `${live.meta.lastSite}||${live.meta.activeLine}||${prefix}`;
       const list = live.meta.draftCards?.[key] ?? [];
       const plain = list.filter((card) => !card.reinspectOf);
-      const listedNums = listedCards.flatMap((card) => {
-        const parsed = parsePoint(card.point);
-        return parsed && !parsed.suffix ? [parsed.num] : [];
+      const listedNums = (excelLoaded?.rows ?? []).flatMap((row) => {
+        const parsed = lineKey(row.line) === lineKey(meta.activeLine) ? parsePoint(row.point) : null;
+        return parsed && parsed.prefix === prefix && !parsed.suffix ? [parsed.num] : [];
       });
       const occupied = [...occupiedMains(prefixRecordsOf(live.records, live.meta, prefix), list), ...listedNums];
       const tail = plain.length ? parsePoint(plain[plain.length - 1].point)?.num ?? null : trail.at(-1) ?? null;
       const label = nextDraftPoint({ direction, prefix, occupied, lastEntered: tail });
-      await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label }]);
+      await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label, date: live.meta.workDate }]);
       if (prefix === "S") await mirrorGreyDraft(label);
     });
   }
@@ -1129,7 +1129,7 @@ async function ensureReinspect(parentId: string, point: string): Promise<void> {
   const key = `${meta.lastSite}||${meta.activeLine}||${parsed.prefix}`;
   const list = meta.draftCards?.[key] ?? [];
   if (list.some((card) => card.reinspectOf === parentId)) return;
-  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label, reinspectOf: parentId }]);
+  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label, date: meta.workDate, reinspectOf: parentId }]);
 }
 
 async function addPlainDraft(point: string): Promise<void> {
@@ -1139,7 +1139,7 @@ async function addPlainDraft(point: string): Promise<void> {
   const key = `${meta.lastSite}||${meta.activeLine}||${parsed.prefix}`;
   const list = meta.draftCards?.[key] ?? [];
   if (list.some((card) => card.point === point && !card.reinspectOf)) return;
-  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point }]);
+  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point, date: meta.workDate }]);
   if (parsed.prefix === "R") noteDirectR(point);
   if (parsed.prefix === "S") await mirrorGreyDraft(point);
 }
@@ -1175,12 +1175,12 @@ function parentFail(records: InspectionRecord[], rec: InspectionRecord): Inspect
 type Shown =
   | { key: string; kind: "saved"; point: string; date: string; rec: InspectionRecord; re: boolean }
   | { key: string; kind: "record"; point: string; date: string; rec: InspectionRecord; re: boolean }
-  | { key: string; kind: "draft"; point: string; date: null; draft: DraftCard; re: boolean; reinspectDraft: boolean };
+  | { key: string; kind: "draft"; point: string; date: string; draft: DraftCard; re: boolean; reinspectDraft: boolean };
 
 function layoutCards(records: InspectionRecord[], drafts: DraftCard[]): Shown[] {
   return [
     ...records.map((rec) => ({ key: `rec:${rec.id}`, kind: isSaved(rec) ? ("saved" as const) : ("record" as const), point: rec.point, date: rec.date, rec, re: !!parentFail(records, rec) })),
-    ...drafts.map((draft) => ({ key: `draft:${draft.id}`, kind: "draft" as const, point: draft.point, date: null, draft, re: !!draft.reinspectOf, reinspectDraft: !!draft.reinspectOf })),
+    ...drafts.map((draft) => ({ key: `draft:${draft.id}`, kind: "draft" as const, point: draft.point, date: draft.date, draft, re: !!draft.reinspectOf, reinspectDraft: !!draft.reinspectOf })),
   ];
 }
 
