@@ -54,6 +54,7 @@ import {
   savePoint,
   addSite,
   applyListRead,
+  pullFromList,
   selectSite,
   setLineDrafts,
   unsavedEdits,
@@ -158,6 +159,8 @@ export function EntryView() {
       return { value: res.table, etag: res.table.eTag, itemId: res.table.itemId };
     }).then((table) => {
       const rows = listRowsFromTable(table.rows);
+      // 앱 기록을 리스트에 맞춘다(리스트가 정답) — 카드는 앱 기록 카드라 누르기·길게 누르기가 그대로 된다.
+      void pullFromList(table, site);
       applyListRead(table.book, table.sheetName, rows);
       if (!cancel) setExcelCards({ site, status: "loaded", rows, mock: false, loadedAt: Date.now() });
     }).catch((err: unknown) => {
@@ -1173,13 +1176,13 @@ function parentFail(records: InspectionRecord[], rec: InspectionRecord): Inspect
 }
 
 type Shown =
-  | { key: string; kind: "saved"; point: string; date: string; rec: InspectionRecord; re: boolean }
-  | { key: string; kind: "record"; point: string; date: string; rec: InspectionRecord; re: boolean }
+  | { key: string; kind: "saved"; point: string; date: string; rec: InspectionRecord; re: boolean; live: true }
+  | { key: string; kind: "record"; point: string; date: string; rec: InspectionRecord; re: boolean; live: true }
   | { key: string; kind: "draft"; point: string; date: string; draft: DraftCard; re: boolean; reinspectDraft: boolean };
 
 function layoutCards(records: InspectionRecord[], drafts: DraftCard[]): Shown[] {
   return [
-    ...records.map((rec) => ({ key: `rec:${rec.id}`, kind: isSaved(rec) ? ("saved" as const) : ("record" as const), point: rec.point, date: rec.date, rec, re: !!parentFail(records, rec) })),
+    ...records.map((rec) => ({ key: `rec:${rec.id}`, kind: isSaved(rec) ? ("saved" as const) : ("record" as const), point: rec.point, date: rec.date, rec, re: !!parentFail(records, rec), live: true as const })),
     ...drafts.map((draft) => ({ key: `draft:${draft.id}`, kind: "draft" as const, point: draft.point, date: draft.date, draft, re: !!draft.reinspectOf, reinspectDraft: !!draft.reinspectOf })),
   ];
 }

@@ -51,3 +51,17 @@ describe("리스트 카드 + 입력 카드", () => {
     expect(merged.at(-1)).toBe(inputs[1]);
   });
 });
+
+describe("앱 기록 카드는 리스트에 있어도 그대로(누르기·길게 누르기 기능)", () => {
+  it("리스트 S05 S06 S08 중 앱 기록이 있는 S05·S06 은 앱 카드, S08 만 리스트 카드. 드래프트는 숨김", () => {
+    const inputs: InputCard[] = [
+      { point: "S05", date: "2026-12-02", live: true },
+      { point: "S06", date: "2026-12-02", live: true },
+      { point: "S08", date: "2026-12-02" },
+    ];
+    const merged = mergeListAndInputCards(listed("2026-12-02", "S"), inputs, "2026-12-02");
+    expect(view(merged)).toEqual(["S052026-12-02", "S062026-12-02", "S08✓"]);
+    expect(merged[0]).toBe(inputs[0]);
+  });
+});
+
