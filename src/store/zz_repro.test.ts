@@ -29,7 +29,7 @@ describe("repro", () => {
   it("drafts S29-31 painted", async () => {
     for (let i = 1; i <= 28; i++) getState().records.push(xl(`S${String(i).padStart(2,"0")}`, PASS), xl(`R${i}`, PASS));
     const key = `${SITE}||${LINE}||S`;
-    await setLineDrafts(key, ["S29","S30","S31"].map((p) => ({ id: `d-${p}`, point: p })));
+    await setLineDrafts(key, ["S29","S30","S31"].map((p) => ({ id: `d-${p}`, point: p, date: DATE })));
     for (const p of ["S29","S30","S31"]) await mirrorGreyDraft(p);
     for (const p of ["S29","S30","S31"]) await applyPaint(`draft:d-${p}`, false);
     await settled();

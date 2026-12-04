@@ -121,7 +121,7 @@ function seed(records: InspectionRecord[], partialMeta = {}): void {
 
 const SITE = "드림 합정주공";
 const LINE = "HJ-M-005-350A";
-const grey = (prefix: string): DraftCard[] => [29, 30, 31, 32, 33].map((n) => ({ id: `${prefix}${n}-grey`, point: `${prefix}${n}` }));
+const grey = (prefix: string): DraftCard[] => [29, 30, 31, 32, 33].map((n) => ({ id: `${prefix}${n}-grey`, point: `${prefix}${n}`, date: "2026-11-12" }));
 /** 엑셀 내용을 바꾸는 요청(PATCH·PUT·DELETE·행 삽입·시트 추가). 읽기 세션 열고 닫기(createSession/closeSession)는 내용을 바꾸지 않는다. */
 const writes = () => drive.log.filter((e) => e.method !== "GET" && !/\/(createSession|closeSession)$/.test(e.path));
 
@@ -191,7 +191,7 @@ describe("1번 탭 '미저장' 은 사용자가 고친 기록만", () => {
     expect(writes()).toEqual([]);
     drive.log.length = 0;
     s.setSrMirrorEnabled(true);
-    await s.setLineDrafts(`${SITE}||${LINE}||S`, [{ id: "g29", point: "S29" }]);
+    await s.setLineDrafts(`${SITE}||${LINE}||S`, [{ id: "g29", point: "S29", date: "2026-11-12" }]);
     await s.mirrorGreyDraft("S29"); // S→R 자동: 회색 R29
     await s.settled();
     expect(Object.values(s.getState().meta.draftCards ?? {}).flat().map((c) => c.point).sort()).toEqual(["R29", "S29"]);
