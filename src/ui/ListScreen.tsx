@@ -23,7 +23,6 @@ import {
   applyListRowMove,
   dayStaffOn,
   deleteSavedRecord,
-  applyListRead,
   getState,
   graphReadOk,
   liveListClient,
@@ -38,9 +37,6 @@ import {
   type StaffEdit,
 } from "../store/session";
 import { FAIL, type InspectionRecord } from "../domain/types";
-import { cachedRead } from "../excel/readCache";
-import { listRowsFromTable } from "../excel/listRows";
-import { excelWritesAllowed } from "../sync/excelGate";
 import { GRAPH_TIMEOUT_TEXT, GraphError, type GraphClient } from "../sync/graph";
 import { isLoginError, isLoginFailureText } from "../sync/authState";
 import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT, withTimeout } from "../sync/timeout";
@@ -476,12 +472,10 @@ export function ListSheet(props: {
   return (
     <section className="lc-sheet">
       <div className="lc-bar">
-        <span>{excelWritesAllowed() && unlocked ? "칸을 눌러 고치기 · 행 번호: 순서·리페어·삭제" : "읽기 전용 · 엑셀에서 새로 불러옵니다"}</span>
-        {excelWritesAllowed() && (
-          <button className={`btn small${unlocked ? " primary" : ""}`} type="button" disabled={busy} onClick={onEditing}>
-            {unlocked ? "완료" : "수정"}
-          </button>
-        )}
+        <span>{unlocked ? "칸을 눌러 고치기 · 행 번호: 순서·리페어·삭제" : "읽기 전용"}</span>
+        <button className={`btn small${unlocked ? " primary" : ""}`} type="button" disabled={busy} onClick={onEditing}>
+          {unlocked ? "완료" : "수정"}
+        </button>
       </div>
       {days.length > 0 && <DayPanel groups={days} day={day} busy={busy} staffOf={staffOf} onDay={onDay} onMoveDate={onMoveDate} onStaff={onStaff} />}
       <SheetGrid {...props} shown={rows.slice(0, limit)} unlocked={unlocked} menuRow={unlocked ? focus.row : null} />
@@ -547,33 +541,9 @@ export function ListScreen() {
         if (no === loadNo.current) setView(v);
       },
       read: async () => {
-        const aimed = liveTarget(site, getState().records);
-        const key = `list:${aimed.book}:${aimed.sheetName.trim()}`;
-        try {
-          const res = await cachedRead(key, {
-            force: keep,
-            probe: async () => {
-              const { client } = liveListClient();
-              const file = fileOf(getState().config, aimed.book);
-              if (!client || !file?.id) return undefined;
-              return (await client.itemMeta(file.id)).eTag;
-            },
-          }, async () => {
-            const res = await readLiveList(site, { onClient: (c) => (clientRef.current = c) });
-            if (!res.ok) throw Object.assign(new Error(res.message), { result: res });
-            return { value: res, etag: res.table.eTag, itemId: res.table.itemId };
-          });
-          applyListRead(res.table.book, res.table.sheetName, listRowsFromTable(res.table.rows));
-          // 캐시에서 온 표여도 앱 기록을 리스트에 맞춘다(같으면 아무것도 안 바뀜).
-          if (res.ok) await pullFromList(res.table, site);
-          return res;
-        } catch (error) {
-          const result = (error as { result?: Awaited<ReturnType<typeof readLiveList>> }).result;
-          if (result) return result;
-          throw error;
-        } finally {
-          if (no === loadNo.current) clientRef.current = null;
-        }
+        const res = await readLiveList(site, { onClient: (c) => (clientRef.current = c) });
+        if (no === loadNo.current) clientRef.current = null;
+        return res;
       },
     });
   }

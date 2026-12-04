@@ -223,7 +223,7 @@ function applyDayIlji(files: ZipFiles, site: string, date: string, records: Insp
 }
 
 /** 같은 시트에 있는 리스트 기록(같은 파일·같은 시트). */
-export function sheetMates(all: InspectionRecord[], book: ListBookKind, sheet: string): InspectionRecord[] {
+function sheetMates(all: InspectionRecord[], book: ListBookKind, sheet: string): InspectionRecord[] {
   return all.filter((r) => r.result !== "없음" && listBookOf(r) === book && listSheetOf(r) === sheet && !isRemovedSite(r.site));
 }
 
@@ -844,7 +844,7 @@ async function listBookStep(
       if (last > lastBefore && lastBefore >= 6) {
         await copyRowFormat(wb!, ws.id, lastBefore, lastBefore + 1, last).catch((error) => console.warn(`${listLabel(book)} '${sheetName}' 새 행 서식 복사 실패(값은 저장됨)`, error));
       }
-      // 리스트 숫자 점검: 쓴 뒤 다시 읽어 이번 날짜의 고유 포인트를 앱과 맞춰 본다. 점검이 실패해도 동기화는 그대로.
+      // 리스트 숫자 점검: 쓴 뒤 다시 읽어 이번 날짜·라인의 줄 수·중복 포인트를 본다. 점검이 실패해도 동기화는 그대로.
       const targets = [...group, ...(verifyBySheet.get(sheetName) ?? [])];
       if (targets.length && last >= 6) {
         try {

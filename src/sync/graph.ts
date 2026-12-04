@@ -3,7 +3,6 @@ import { isoToExcelSerial } from "../domain/dates";
 import type { DriveFile } from "../domain/types";
 import { ABORTED_TEXT, TimeoutError, TOKEN_TIMEOUT_TEXT } from "./timeout";
 import { AUTH_EXPIRED_TEXT, getAuthState, isLoginError, markExpired, trackRequest } from "./authState";
-import { excelWritesAllowed } from "./excelGate";
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 
@@ -592,7 +591,6 @@ export class GraphClient {
    * ifMatch 를 주면 받은 뒤 다른 곳(PC 엑셀)에서 바뀐 경우 412 로 막혀 덮어쓰지 않는다.
    */
   async upload(itemId: string, bytes: Uint8Array, ifMatch?: string, contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"): Promise<void> {
-    blockExcelWrite();
     const body = new Blob([Uint8Array.from(bytes)], { type: contentType });
     const guard: Record<string, string> = ifMatch ? { "If-Match": ifMatch } : {};
     if (bytes.byteLength < 3_500_000) {
@@ -661,7 +659,6 @@ export class GraphClient {
 
   /** 칸 하나(또는 범위)만 값으로 쓴다. ifMatch 가 있으면 그 사이 파일이 바뀐 경우 412 로 막힌다. */
   async patchValues(itemId: string, sheetId: string, address: string, values: GraphCell[][], ifMatch?: string): Promise<void> {
-    blockExcelWrite();
     await this.request(
       worksheetRangeUrl(itemId, sheetId, address),
       { method: "PATCH", body: JSON.stringify({ values }) },
@@ -670,7 +667,6 @@ export class GraphClient {
   }
 
   async openWorkbook(itemId: string): Promise<WorkbookSession> {
-    blockExcelWrite();
     const base = `${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}/workbook`;
     const session = await this.json<{ id: string }>(`${base}/createSession`, {
       method: "POST",
@@ -678,11 +674,6 @@ export class GraphClient {
     });
     return new WorkbookSession(this, itemId, session.id);
   }
-}
-
-function blockExcelWrite(): void {
-  if (excelWritesAllowed()) return;
-  throw new GraphError(403, "엑셀 쓰기는 꺼져 있습니다. 저장은 입력 탭에 남고 엑셀은 봇이 입력합니다.", "excel-readonly");
 }
 
 export type GraphCell = string | number | null;
@@ -757,7 +748,6 @@ export class WorkbookSession {
 
   /** formulas 의 null 칸은 바꾸지 않는다. '=' 로 시작하면 수식. */
   async writeFormulas(sheetId: string, address: string, formulas: GraphCell[][]): Promise<void> {
-    blockExcelWrite();
     await this.client.request(
       worksheetRangeUrl(this.itemId, sheetId, address),
       { method: "PATCH", body: JSON.stringify({ formulas }) },
@@ -767,7 +757,6 @@ export class WorkbookSession {
 
   /** 행 삽입(아래로 밀기). 다시 보내면 두 번 들어갈 수 있어 잠김·429·401 일 때만 다시 보낸다. */
   async insertRows(sheetId: string, fromRow: number, count: number): Promise<void> {
-    blockExcelWrite();
     await this.client.request(
       worksheetRangeUrl(this.itemId, sheetId, `${fromRow}:${fromRow + count - 1}`) + "/insert",
       { method: "POST", body: JSON.stringify({ shift: "Down" }) },

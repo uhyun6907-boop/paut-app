@@ -252,7 +252,7 @@ describe("S→R 자동", () => {
 
   it("S29·S30·S31: 회색 S 를 탭(S29)·칠하기(S30~S31)하면 R29~R31 이 합격으로 켜지고 회색 R 은 사라진다", async () => {
     const key = `${SITE}||${LINE}||S`;
-    await setLineDrafts(key, ["S29", "S30", "S31"].map((point) => ({ id: `d-${point}`, point, date: DATE })));
+    await setLineDrafts(key, ["S29", "S30", "S31"].map((point) => ({ id: `d-${point}`, point })));
     for (const point of ["S29", "S30", "S31"]) await mirrorGreyDraft(point);
     expect(rDrafts().map((c) => c.point)).toEqual(["R29", "R30", "R31"]);
     await savePoint(PASS, "S29"); // 탭(applyTap → savePoint)
@@ -266,10 +266,10 @@ describe("S→R 자동", () => {
   it("R 탭 + 로 회색 R29~R31 을 먼저 만들어 둔 줄(예전 판이 '직접 고친 R' 표시를 남김)도 S29~S31 을 누르면 R 이 따라간다", async () => {
     // 예전 판: R 탭 + 가 noteDirectR 을 불러 회색 카드만 있어도 R29~R31 이 S 를 영영 안 따라갔다("s29 3031 눌러도 r 안 눌러짐").
     const rKey = `${SITE}||${LINE}||R`;
-    await setLineDrafts(rKey, ["R29", "R30", "R31"].map((point) => ({ id: `r-${point}`, point, date: DATE })));
+    await setLineDrafts(rKey, ["R29", "R30", "R31"].map((point) => ({ id: `r-${point}`, point })));
     for (const point of ["R29", "R30", "R31"]) noteDirectR(point);
     const key = `${SITE}||${LINE}||S`;
-    await setLineDrafts(key, ["S29", "S30", "S31"].map((point) => ({ id: `d-${point}`, point, date: DATE })));
+    await setLineDrafts(key, ["S29", "S30", "S31"].map((point) => ({ id: `d-${point}`, point })));
     await savePoint(PASS, "S29");
     await applyPaint("draft:d-S30", true);
     await applyPaint("draft:d-S31", false);
@@ -325,7 +325,7 @@ describe("S→R 자동", () => {
   async function setupRow() {
     const key = `${SITE}||${LINE}||S`;
     const grey = ["S23", "S24", "S26", "S27", "S28"];
-    await setLineDrafts(key, grey.map((point) => ({ id: `d-${point}`, point, date: DATE })));
+    await setLineDrafts(key, grey.map((point) => ({ id: `d-${point}`, point })));
     for (const point of grey) await mirrorGreyDraft(point);
     await savePoint(FAIL, "S25");
     const s25 = today("S25")[0];
@@ -428,7 +428,7 @@ describe("S→R 자동", () => {
 
   it("두 번 탭: 회색 S 는 회색 그대로, 합격 S 는 회색이 되고 불합격·재검사 카드·R 불합격은 생기지 않는다", async () => {
     const key = `${SITE}||${LINE}||S`;
-    await setLineDrafts(key, [{ id: "d-S90", point: "S90", date: DATE }]);
+    await setLineDrafts(key, [{ id: "d-S90", point: "S90" }]);
     await mirrorGreyDraft("S90");
     await applyTap("draft:d-S90", 2);
     expect(today("S90")).toEqual([]);
@@ -451,7 +451,7 @@ describe("S→R 자동", () => {
 
   it("저장 전 카드는 탭·칠하기가 그대로 되고, 저장한 뒤에는 같은 탭·칠하기가 아무것도 바꾸지 않는다", async () => {
     const key = `${SITE}||${LINE}||S`;
-    await setLineDrafts(key, [{ id: "d-S40", point: "S40", date: DATE }, { id: "d-S41", point: "S41", date: DATE }]);
+    await setLineDrafts(key, [{ id: "d-S40", point: "S40" }, { id: "d-S41", point: "S41" }]);
     await applyTap("draft:d-S40", 1);
     await applyPaint("draft:d-S41", true);
     expect(today("S40").map((rec) => `${rec.result}:${rec.sync}`)).toEqual([`${PASS}:local`]);
@@ -476,7 +476,7 @@ describe("S→R 자동", () => {
 
   it("리페어 처리(편집 창): S 가 불합격이 되고 R 이 따라가며 재검사 회색 카드가 붙고, S 를 지우면 짝 R 도 지워진다", async () => {
     const key = `${SITE}||${LINE}||S`;
-    await setLineDrafts(key, [{ id: "d-S95", point: "S95", date: DATE }]);
+    await setLineDrafts(key, [{ id: "d-S95", point: "S95" }]);
     await setEditResult({ kind: "draft", id: "d-S95" }, FAIL);
     const s95 = today("S95");
     expect(s95.map((rec) => rec.result)).toEqual([FAIL]);

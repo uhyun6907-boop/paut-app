@@ -22,7 +22,6 @@ import {
   rememberBaseline,
   rememberWork,
   restoreStatementOwnership,
-  sheetMates,
   sheetNameFor,
   statementOwnership,
   statementSkipReason,
@@ -33,16 +32,13 @@ import {
   type StatementOwnership,
 } from "../excel/engine";
 import { backendEnabled } from "../sync/backend";
-import { queueBotEntries } from "../sync/botQueue";
-import { excelWritesAllowed } from "../sync/excelGate";
 import { accessToken, completeRedirect, currentAccount, LOGIN_NEEDED_TEXT, loginRedirect, logoutRedirect, resolveClientId } from "../sync/msal";
 import { downloadItem, GRAPH_LOGIN_TEXT, GRAPH_TIMEOUT_TEXT, GraphClient } from "../sync/graph";
 import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuthChange, type AuthState } from "../sync/authState";
 import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT } from "../sync/timeout";
 import { listBookOf, listSheetOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
-import { checkListRows, mergeListChecks, replaceSheetChecks } from "../excel/listCheck";
-import type { ListPointRow } from "../domain/listCards";
+import { mergeListChecks } from "../excel/listCheck";
 import { defaultDayType } from "../excel/iljiBook";
 import { kvGet, kvSet } from "./db";
 import { aggregateSteps } from "./syncStatus";
@@ -141,16 +137,6 @@ function siteDrafts(draftCards: DayMeta["draftCards"], site: string): Record<str
 function sameDrafts(a: Record<string, DraftCard[]>, b: Record<string, DraftCard[]>): boolean {
   const norm = (x: Record<string, DraftCard[]>) => JSON.stringify(Object.keys(x).sort().map((k) => [k, x[k]]));
   return norm(a) === norm(b);
-}
-
-function withUndatedDraftsOnWorkDate(meta: DayMeta): DayMeta {
-  const dated = (lists: Record<string, DraftCard[]>) =>
-    Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, list.map((card) => card.date ? card : { ...card, date: meta.workDate })]));
-  return {
-    ...meta,
-    draftCards: meta.draftCards && dated(meta.draftCards),
-    draftBaseline: meta.draftBaseline && Object.fromEntries(Object.entries(meta.draftBaseline).map(([site, lists]) => [site, dated(lists)])),
-  };
 }
 
 function withDraftBaseline(meta: DayMeta): DayMeta {
@@ -510,10 +496,6 @@ function mergeOptions(a: SyncOptions | null, b: SyncOptions): SyncOptions {
 }
 
 function requestSync(options: SyncOptions = {}): void {
-  if (!excelWritesAllowed()) {
-    void deliverPendingToBot();
-    return;
-  }
   if (state.config.syncMode === "graph" && !state.online) {
     // 오프라인: 조용히 넘기지 않는다. 기록은 대기로 남고, 연결되면 bindOnline 이 다시 부른다.
     const waiting = jobs().length;
@@ -795,28 +777,13 @@ async function commitDayNow(): Promise<void> {
   const places = state.records.filter((rec) => !rec.deleted && sites.includes(rec.site) && rec.date === workDate && rec.result === PASS).length;
   patch({ records: [...state.records] });
   await persistRecords();
-  if (!excelWritesAllowed()) toast("저장됨 · 엑셀은 봇이 입력");
-  else toast(sites.length > 1 ? `저장됨 · ${sites.length}개 현장 ${places}개소` : `저장됨 · ${places}개소`);
+  toast(sites.length > 1 ? `저장됨 · ${sites.length}개 현장 ${places}개소` : `저장됨 · ${places}개소`);
   requestSync();
 }
 
 export { inspectorsOnDate };
 
-/** 엑셀에는 쓰지 않는다. 대기 입력을 워커로만 보낸다. 주소·열쇠가 없으면 조용히 남긴다. */
-async function deliverPendingToBot(): Promise<void> {
-  const pending = jobs();
-  if (!pending.length) return;
-  for (const rec of pending) rec.syncNote = "엑셀은 봇이 입력";
-  patch({ records: [...state.records], syncing: false });
-  await persistRecords();
-  await queueBotEntries(pending);
-}
-
 async function runSync(options: SyncOptions, ctl: RunCtl): Promise<void> {
-  if (!excelWritesAllowed()) {
-    await deliverPendingToBot();
-    return;
-  }
   const pending = jobs();
   const graph = state.config.syncMode === "graph";
   if (state.syncReport?.offline) patch({ syncReport: { ...state.syncReport, offline: false } });
@@ -1015,7 +982,7 @@ function applyOutcome(pending: InspectionRecord[], outcome: GraphSyncOutcome): v
       rec.syncError = undefined;
     }
   }
-  // 리스트 숫자 점검: 이번에 다시 본 날짜는 새 결과로, 안 본 것은 지난 결과를 그대로 남긴다(맞을 때까지 계속 보임).
+  // 리스트 숫자 점검: 이번에 다시 본 날짜·라인은 새 결과로, 안 본 것은 지난 결과를 그대로 남긴다(맞을 때까지 계속 보임).
   outcome.report.listChecks = mergeListChecks(state.syncReport?.listChecks, outcome.report.listChecked, outcome.report.listChecks);
   outcome.report.listChecked = undefined;
   state.syncReport = outcome.report;
@@ -1023,20 +990,6 @@ function applyOutcome(pending: InspectionRecord[], outcome: GraphSyncOutcome): v
   void kvSet("syncReport", outcome.report);
   const failed = SYNC_FILES.filter((f) => outcome.report.files[f].status === "error").map((f) => SYNC_FILE_LABEL[f]);
   if (failed.length) toast(`${failed.join("·")} 반영 실패 · 위의 '다시 시도'를 누르세요`);
-}
-
-/** 리스트 한 시트를 읽은 뒤: 그 시트의 점검을 다시 해 지난 결과를 모두 바꾼다. 엑셀에는 쓰지 않는다. */
-export function applyListRead(book: ListBookKind, sheetName: string, rows: ListPointRow[]): void {
-  const sheet = sheetName.trim();
-  const recs = sheetMates(state.records, book, sheet);
-  const { issues } = checkListRows(sheet, rows, recs, recs);
-  const prev = state.syncReport?.listChecks ?? [];
-  const listChecks = replaceSheetChecks(prev, sheet, issues);
-  if (JSON.stringify(listChecks) === JSON.stringify(prev)) return;
-  const report: SyncReport = { ...(state.syncReport ?? { at: Date.now(), files: emptyFiles() }), listChecks };
-  state.syncReport = report;
-  patch({ syncReport: report });
-  void kvSet("syncReport", report);
 }
 
 /** 리스트 숫자 점검 알림을 '확인함'으로 닫는다. */
@@ -1128,7 +1081,7 @@ async function doInit(): Promise<void> {
       for (const kind of ["list", "ilji", "statement"] as const) await kvSet(`book:${kind}`, bytes[kind]);
     }
     const config = mergeConfig(savedConfig, inspectors, lengths, sitesOf(records));
-    const meta = withUndatedDraftsOnWorkDate({ ...emptyMeta(), ...savedMeta });
+    const meta = { ...emptyMeta(), ...savedMeta };
     const migrated = takeLegacyUnsaved(records, meta);
     if (migrated) {
       await kvSet("records", records);
@@ -1335,7 +1288,7 @@ function addReinspectDraft(parentId: string, point: string, scope: Scope): void 
   const key = draftKeyFor(parsed.prefix, scope);
   const list = state.meta.draftCards?.[key] ?? [];
   if (list.some((card) => card.reinspectOf === parentId)) return;
-  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point, date: scope.date, reinspectOf: parentId }] };
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point, reinspectOf: parentId }] };
   state.meta = { ...state.meta, draftCards };
 }
 
@@ -1348,7 +1301,7 @@ function restoreGreyCard(rec: InspectionRecord): void {
   if (list.some((card) => pointId(card.point) === pointId(rec.point))) return;
   const live = state.records.some((r) => !r.deleted && r.id !== rec.id && r.site === rec.site && r.line === rec.line && pointId(r.point) === pointId(rec.point));
   if (live) return;
-  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rec.point, date: rec.date }] };
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rec.point }] };
   state.meta = { ...state.meta, draftCards };
   const base = state.meta.draftBaseline?.[rec.site];
   if (base) state.meta = { ...state.meta, draftBaseline: { ...state.meta.draftBaseline, [rec.site]: { ...base, [key]: structuredClone(draftCards[key]) } } };
@@ -1477,7 +1430,7 @@ async function mirrorGreyDraftNow(sPoint: string): Promise<void> {
   const key = draftKeyFor("R", scope);
   const list = state.meta.draftCards?.[key] ?? [];
   if (list.some((card) => pointId(card.point) === pointId(rPoint))) return;
-  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rPoint, date: scope.date }] };
+  const draftCards = { ...(state.meta.draftCards ?? {}), [key]: [...list, { id: crypto.randomUUID(), point: rPoint }] };
   state.meta = { ...state.meta, draftCards };
   patch({ meta: state.meta });
   await persistMeta();

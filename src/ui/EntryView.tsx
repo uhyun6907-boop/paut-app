@@ -18,16 +18,8 @@ import {
   type WalkDirection,
 } from "../domain/point";
 import { isRemovedSite, mappingFor } from "../domain/mapping";
-import { mergeListAndInputCards } from "../domain/cardMerge";
-import { cardsForLine, checkedPointLabels, lineKey } from "../domain/listCards";
 import { monthDay, todayISO } from "../domain/dates";
 import { FAIL, PASS, type DraftCard, type InspectionRecord } from "../domain/types";
-import { fileOf } from "../excel/engine";
-import { liveTarget, loadLiveList } from "../excel/liveList";
-import { listRowsFromTable } from "../excel/listRows";
-import { cachedRead } from "../excel/readCache";
-import { getExcelCards, setExcelCards, useExcelCards } from "../store/excelCards";
-import { mockRowsForSite, MOCK_GP_LINE, MOCK_HJ_LINE, MOCK_HJ_SITE } from "./mockList";
 import {
   addInspector,
   changeRecordDate,
@@ -40,7 +32,6 @@ import {
   setSrMirrorEnabled,
   srMirrorEnabled,
   getState,
-  liveListClient,
   inspectorsOnDate,
   isSaved,
   keepStaleWorkDate,
@@ -53,8 +44,6 @@ import {
   saveAbsent,
   savePoint,
   addSite,
-  applyListRead,
-  pullFromList,
   selectSite,
   setLineDrafts,
   unsavedEdits,
@@ -130,56 +119,6 @@ export function EntryView() {
   /** 손을 뗀 뒤 저장이 끝날 때까지 칠한 모양 유지. */
   const [committing, setCommitting] = useState<Map<string, boolean>>(() => new Map());
   const grid = useRef<HTMLDivElement>(null);
-  const excelSource = useExcelCards();
-  const mockQuery = typeof location !== "undefined" && new URLSearchParams(location.search).get("mock") === "1";
-  const savedQuery = typeof location !== "undefined" && new URLSearchParams(location.search).get("saved") === "1";
-  const excelForSite = excelSource && excelSource.site === site ? excelSource : null;
-  const excelLoaded = excelForSite?.status === "loaded" ? excelForSite : null;
-
-  useEffect(() => {
-    if (mockQuery || session.config.syncMode !== "graph" || !site) return;
-    let cancel = false;
-    if (getExcelCards()?.site !== site) setExcelCards({ site, status: "loading" });
-    const liveNow = getState();
-    const { book, sheetName } = liveTarget(site, liveNow.records);
-    const key = `cards:${book}:${sheetName.trim()}`;
-    void cachedRead(key, {
-      probe: async () => {
-        const { client } = liveListClient();
-        const file = fileOf(getState().config, book);
-        if (!client || !file?.id) return undefined;
-        return (await client.itemMeta(file.id)).eTag;
-      },
-    }, async () => {
-      const { client } = liveListClient();
-      if (!client) throw new Error("로그인 필요");
-      const live = getState();
-      const res = await loadLiveList(client, live.config, site, live.records);
-      if (!res.ok) throw new Error(res.message);
-      return { value: res.table, etag: res.table.eTag, itemId: res.table.itemId };
-    }).then((table) => {
-      const rows = listRowsFromTable(table.rows);
-      // 앱 기록을 리스트에 맞춘다(리스트가 정답) — 카드는 앱 기록 카드라 누르기·길게 누르기가 그대로 된다.
-      void pullFromList(table, site);
-      applyListRead(table.book, table.sheetName, rows);
-      if (!cancel) setExcelCards({ site, status: "loaded", rows, mock: false, loadedAt: Date.now() });
-    }).catch((err: unknown) => {
-      if (!cancel) setExcelCards({ site, status: "failed", reason: err instanceof Error ? err.message : String(err), mock: false });
-    });
-    return () => { cancel = true; };
-  }, [mockQuery, session.config.syncMode, site]);
-
-  useEffect(() => {
-    if (!mockQuery) return;
-    const q = new URLSearchParams(location.search);
-    const siteName = q.get("site") || MOCK_HJ_SITE;
-    const line = q.get("line") || (siteName.includes("군포") ? MOCK_GP_LINE : MOCK_HJ_LINE);
-    const date = q.get("date") || "2026-12-02";
-    setExcelCards(q.get("listfail") === "1"
-      ? { site: siteName, status: "failed", reason: "mock 읽기 실패", mock: true }
-      : { site: siteName, status: "loaded", rows: mockRowsForSite(siteName), mock: true, loadedAt: Date.now() });
-    void updateMeta({ lastSite: siteName, activeLine: line, workDate: date, prefix: q.get("prefix") || "S", workDateCheckedOn: todayISO() });
-  }, [mockQuery]);
 
   useEffect(() => {
     const node = grid.current;
@@ -230,16 +169,7 @@ export function EntryView() {
   );
   const trail = useMemo(() => walkTrail(prefixRecords), [prefixRecords]);
   const direction: WalkDirection = directionFromTrail(trail) ?? "up";
-  const cards = useMemo(() => layoutCards(prefixRecords, drafts), [prefixRecords, drafts]);
-  const listedCards = useMemo(
-    () => excelLoaded && meta.activeLine ? cardsForLine(excelLoaded.rows, { line: meta.activeLine, date: meta.workDate, prefix }) : [],
-    [excelLoaded, meta.activeLine, meta.workDate, prefix],
-  );
-  const gridCards = useMemo(() => mergeListAndInputCards(listedCards, cards, meta.workDate), [listedCards, cards, meta.workDate]);
-  const excelChecked = useMemo(
-    () => excelLoaded && meta.activeLine ? checkedPointLabels(excelLoaded.rows, { line: meta.activeLine, date: meta.workDate }) : [],
-    [excelLoaded, meta.activeLine, meta.workDate],
-  );
+  const cards = useMemo(() => layoutCards(prefixRecords, drafts, "up"), [prefixRecords, drafts]);
   // 미저장 = 사용자가 고친 기록만(회색 미입력 카드는 저장해도 엑셀에 안 써서 세지 않는다).
   const unsaved = useMemo(() => unsavedEdits(records), [records]);
   const unsavedAt = useMemo(() => unsavedSites(records, site), [records, site]);
@@ -290,7 +220,7 @@ export function EntryView() {
   }, [unsaved]);
 
   useEffect(() => {
-    if (mockQuery || !site || meta.activeLine) return;
+    if (!site || meta.activeLine) return;
     const latest = latestLine(siteRecords);
     if (latest) void updateMeta({ activeLine: latest });
   }, [site, meta.activeLine, siteRecords]);
@@ -412,14 +342,10 @@ export function EntryView() {
       const key = `${live.meta.lastSite}||${live.meta.activeLine}||${prefix}`;
       const list = live.meta.draftCards?.[key] ?? [];
       const plain = list.filter((card) => !card.reinspectOf);
-      const listedNums = (excelLoaded?.rows ?? []).flatMap((row) => {
-        const parsed = lineKey(row.line) === lineKey(meta.activeLine) ? parsePoint(row.point) : null;
-        return parsed && parsed.prefix === prefix && !parsed.suffix ? [parsed.num] : [];
-      });
-      const occupied = [...occupiedMains(prefixRecordsOf(live.records, live.meta, prefix), list), ...listedNums];
+      const occupied = occupiedMains(prefixRecordsOf(live.records, live.meta, prefix), list);
       const tail = plain.length ? parsePoint(plain[plain.length - 1].point)?.num ?? null : trail.at(-1) ?? null;
       const label = nextDraftPoint({ direction, prefix, occupied, lastEntered: tail });
-      await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label, date: live.meta.workDate }]);
+      await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label }]);
       if (prefix === "S") await mirrorGreyDraft(label);
     });
   }
@@ -494,18 +420,6 @@ export function EntryView() {
       </div>
       {meta.activeLine && (
         <>
-          {excelForSite && excelForSite.status !== "loading" && excelForSite.mock && <div className="mock-banner">mock · 엑셀 리스트 예시 (OneDrive 아님)</div>}
-          {excelForSite?.status === "failed" && (
-            <p className="excel-list-note" role="status" data-list-failed="1">
-              엑셀 리스트를 못 읽었어요{excelForSite.reason ? ` (${excelForSite.reason})` : ""} · 입력은 그대로 할 수 있어요
-            </p>
-          )}
-          {excelLoaded && (
-            <p className="excel-check-line" data-excel-checks={excelChecked.join(" ")}>
-              엑셀 리스트 체크 {Number(meta.workDate.slice(5, 7))}/{Number(meta.workDate.slice(8, 10))} · {excelChecked.join(" ") || "없음"}
-            </p>
-          )}
-          {savedQuery && <p className="save-status" role="status">저장됨 · 엑셀은 봇이 입력</p>}
           <div className="tool-row">
             <div className="segment">
               {["S", "R", "P"].map((item) => (
@@ -528,12 +442,7 @@ export function EntryView() {
               event.preventDefault();
             }}
           >
-            {gridCards.map((card) => card.kind === "list" ? (
-              <div key={card.key} className={`pcard ${card.list.result === "불합격" ? "fail" : "pass"} saved`} data-point={card.point} data-state="saved" data-checked="1" aria-label={`${card.point} ${card.list.reinspect ? "재검사" : card.list.result} 엑셀`}>
-                {card.list.reinspect && <em className="re">재</em>}
-                <b>{card.point}</b>
-              </div>
-            ) : card.kind === "saved" ? (
+            {cards.map((card) => card.kind === "saved" ? (
               <SavedCard key={card.key} rec={card.rec} re={card.re} />
             ) : card.kind === "record" ? (
               <PointCard
@@ -1132,7 +1041,7 @@ async function ensureReinspect(parentId: string, point: string): Promise<void> {
   const key = `${meta.lastSite}||${meta.activeLine}||${parsed.prefix}`;
   const list = meta.draftCards?.[key] ?? [];
   if (list.some((card) => card.reinspectOf === parentId)) return;
-  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label, date: meta.workDate, reinspectOf: parentId }]);
+  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point: label, reinspectOf: parentId }]);
 }
 
 async function addPlainDraft(point: string): Promise<void> {
@@ -1142,7 +1051,7 @@ async function addPlainDraft(point: string): Promise<void> {
   const key = `${meta.lastSite}||${meta.activeLine}||${parsed.prefix}`;
   const list = meta.draftCards?.[key] ?? [];
   if (list.some((card) => card.point === point && !card.reinspectOf)) return;
-  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point, date: meta.workDate }]);
+  await setLineDrafts(key, [...list, { id: crypto.randomUUID(), point }]);
   if (parsed.prefix === "R") noteDirectR(point);
   if (parsed.prefix === "S") await mirrorGreyDraft(point);
 }
@@ -1176,15 +1085,16 @@ function parentFail(records: InspectionRecord[], rec: InspectionRecord): Inspect
 }
 
 type Shown =
-  | { key: string; kind: "saved"; point: string; date: string; rec: InspectionRecord; re: boolean; live: true }
-  | { key: string; kind: "record"; point: string; date: string; rec: InspectionRecord; re: boolean; live: true }
-  | { key: string; kind: "draft"; point: string; date: string; draft: DraftCard; re: boolean; reinspectDraft: boolean };
+  | { key: string; kind: "saved"; rec: InspectionRecord; re: boolean }
+  | { key: string; kind: "record"; rec: InspectionRecord; re: boolean }
+  | { key: string; kind: "draft"; draft: DraftCard };
 
-function layoutCards(records: InspectionRecord[], drafts: DraftCard[]): Shown[] {
-  return [
-    ...records.map((rec) => ({ key: `rec:${rec.id}`, kind: isSaved(rec) ? ("saved" as const) : ("record" as const), point: rec.point, date: rec.date, rec, re: !!parentFail(records, rec), live: true as const })),
-    ...drafts.map((draft) => ({ key: `draft:${draft.id}`, kind: "draft" as const, point: draft.point, date: draft.date, draft, re: !!draft.reinspectOf, reinspectDraft: !!draft.reinspectOf })),
+function layoutCards(records: InspectionRecord[], drafts: DraftCard[], direction: WalkDirection): Shown[] {
+  const out: Shown[] = [
+    ...records.map((rec) => ({ key: `rec:${rec.id}`, kind: isSaved(rec) ? ("saved" as const) : ("record" as const), rec, re: !!parentFail(records, rec) })),
+    ...drafts.map((draft) => ({ key: `draft:${draft.id}`, kind: "draft" as const, draft, re: !!draft.reinspectOf })),
   ];
+  return orderPointCards(out.map((card) => ({ ...card, point: card.kind === "draft" ? card.draft.point : card.rec.point })), direction);
 }
 
 function walkTrail(records: InspectionRecord[]): number[] {

@@ -997,8 +997,7 @@ describe("아이폰: '로그인이 만료되었습니다(1건)' + '보내는 중
     const s = await startApp();
     expect(mineOf(s, ids).map((r) => r.sync)).toEqual(["synced", "synced"]);
     expect(tokenCalls.some((c) => c.forceRefresh)).toBe(true);
-    expect(model(s).lines.some((l) => l.state === "error")).toBe(false);
-    expect(model(s).checks).toEqual(["드림 합정주공 11/12: 앱 2개 · 리스트 1개"]);
+    expect(model(s).visible).toBe(false);
     noDupList();
   });
 

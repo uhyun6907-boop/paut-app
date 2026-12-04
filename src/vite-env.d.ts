@@ -9,8 +9,6 @@ interface ImportMetaEnv {
   readonly VITE_PAUT_API?: string;
   /** vite.config 의 define 이 넣는 빌드 번호(짧은 커밋+시각) */
   readonly VITE_BUILD_ID?: string;
-  /** vitest 가 켠다. 앱 빌드에는 없다. */
-  readonly VITEST?: string | boolean;
 }
 
 interface ImportMeta {
