@@ -648,8 +648,10 @@ async function listBookStep(
       const colF = await wb.readValues(ws.id, `F6:F${LAST}`);
       const colY = await wb.readValues(ws.id, `Y6:Y${LAST}`);
       // 군포·마전: Y(앱 ID)가 없는 기존 행도 날짜+라인+포인트가 같으면 같은 검사로 보고 다시 쓰지 않는다.
-      const colE = book === "listGm" ? await wb.readValues(ws.id, `E6:E${LAST}`) : [];
-      const colG = book === "listGm" ? await wb.readValues(ws.id, `G6:G${LAST}`) : [];
+      // 두 리스트 모두: Y(앱 ID)가 없는 기존 줄도 날짜+라인+포인트가 같으면 같은 검사로 보고 다시 쓰지 않는다
+      // (12/4 합정: 이미 있던 12/2 S05·S06 줄 아래에 같은 줄을 또 씀).
+      const colE = await wb.readValues(ws.id, `E6:E${LAST}`);
+      const colG = await wb.readValues(ws.id, `G6:G${LAST}`);
       // 군포·마전: 순번(A)이 비어 있는 새 행에 다음 번호를 쓴다(미리 적힌 번호는 그대로).
       const colA = layout.fillSeq ? await wb.readValues(ws.id, `A6:A${LAST}`) : [];
       const seqAt = (row: number): number | null => {
@@ -737,7 +739,7 @@ async function listBookStep(
         if (key) plain.set(key, [...(plain.get(key) ?? []), 6 + i]);
       });
       const claimPlain = (rec: InspectionRecord): number | undefined => {
-        if (book !== "listGm" || rec.src !== "user" || rec.deleted) return undefined;
+        if (rec.src !== "user" || rec.deleted) return undefined;
         const rows = plain.get(rowKey(isoToExcelSerial(rec.date), rec.line, rec.point) ?? "");
         return rows?.shift();
       };
