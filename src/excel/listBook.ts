@@ -298,12 +298,6 @@ function styleLikeRowAbove(xml: string, row: number): string {
   return aboveIsData ? copyRowStyle(xml, row - 1, row) : xml;
 }
 
-/** OneDrive 에 새로 붙인 행을 로컬 사본에도 같은 서식으로. */
-export function styleAppendedRow(files: ZipFiles, sheetName: string, row: number): void {
-  const { path } = readSheet(files, sheetName).info;
-  setXml(files, path, styleLikeRowAbove(xmlText(files, path), row));
-}
-
 function findRowByAppId(cells: Map<string, { col: string; row: number; v?: string }>, id: string): number | null {
   for (const c of cells.values()) {
     if (c.col === COL.appId && c.v === id) return c.row;

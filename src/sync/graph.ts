@@ -1,5 +1,3 @@
-import type { ListWrite } from "../excel/listBook";
-import { isoToExcelSerial } from "../domain/dates";
 import type { DriveFile } from "../domain/types";
 import { ABORTED_TEXT, TimeoutError, TOKEN_TIMEOUT_TEXT } from "./timeout";
 import { AUTH_EXPIRED_TEXT, getAuthState, isLoginError, markExpired, trackRequest } from "./authState";
@@ -25,45 +23,21 @@ export function itemContentUrl(itemId: string): string {
   return `${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}/content`;
 }
 
-export interface ListRowOptions {
-  /** 관경(L)을 값으로 쓸 때 그 값(군포·마전 리스트). 없으면 RIGHT(F,4) 수식(평택 리스트). */
-  diameterValue?: string | null;
-  /** 순번(A)이 비어 있는 새 행에 쓸 번호. 없으면 A 는 건드리지 않는다. */
-  seq?: number;
-}
-
-/**
- * Y(앱 ID)를 쓸지. 실제 앱은 쓰지 않는다(2026-12-04 사용자 요청). 엑셀 줄은 날짜·라인·포인트(·합부)로 찾는다.
- * 예전 테스트는 앱이 쓴 줄을 Y 로 찾으므로 테스트에서만 켜 둔다(앱 ID 없이 도는 경우는 따로 시험한다).
- */
-export const listIdWrite = { enabled: !!import.meta.env.VITEST };
-
-/** A–Y. null 칸은 바꾸지 않는다. 관경(L)은 평택 리스트면 RIGHT 수식, 군포·마전 리스트면 값. */
-export function listRowFormulas(row: number, input: ListWrite, options: ListRowOptions = {}): (string | number | null)[] {
-  const cols: (string | number | null)[] = Array(25).fill(null);
-  if (input.clear) {
-    cols[4] = "";
-    cols[5] = "";
-    cols[6] = "";
-    cols[10] = "";
-    cols[11] = "";
-    cols[15] = "";
-    if (listIdWrite.enabled) cols[24] = "";
-    return cols;
+/** 앱은 OneDrive·엑셀에 쓰지 않는다(엑셀 입력은 봇). GET 이 아닌 Graph 요청은 보내기 전에 막는다. */
+export class ExcelWriteBlockedError extends Error {
+  readonly method: string;
+  readonly url: string;
+  constructor(method: string, url: string) {
+    super("앱은 엑셀에 쓰지 않음");
+    this.name = "ExcelWriteBlockedError";
+    this.method = method;
+    this.url = url;
   }
-  if (options.seq !== undefined) cols[0] = options.seq;
-  cols[4] = isoToExcelSerial(input.date);
-  cols[5] = input.line;
-  cols[6] = input.point;
-  if (input.material) cols[10] = input.material;
-  if (options.diameterValue !== undefined) cols[11] = options.diameterValue || null;
-  else cols[11] = `=RIGHT(F${row},4)`;
-  cols[15] = input.result;
-  if (listIdWrite.enabled) cols[24] = input.id;
-  return cols;
 }
 
 async function bufferedFetch(doFetch: typeof fetch, url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method !== "GET") throw new ExcelWriteBlockedError(method, url);
   const res = await doFetch(url, { ...init, signal });
   const nullBody = res.status === 204 || res.status === 205 || res.status === 304;
   const body = nullBody ? null : await res.arrayBuffer();
@@ -71,18 +45,13 @@ async function bufferedFetch(doFetch: typeof fetch, url: string, init: RequestIn
 }
 
 /** 설정 화면(파일 고르기)용 단순 요청. 이것도 전역 inflight 에 등록해 만료 때 끊기고, 시간 제한이 실제로 abort 한다. */
-async function graphFetch(url: string, token: string, init: RequestInit = {}, sessionId?: string, timeoutMs = graphTimeouts.transferMs): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
-  if (sessionId) headers.set("workbook-session-id", sessionId);
-  if (init.body && !(init.body instanceof ArrayBuffer) && !(init.body instanceof Blob) && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
+async function graphFetch(url: string, token: string, timeoutMs = graphTimeouts.transferMs): Promise<Response> {
+  const headers = new Headers({ Authorization: `Bearer ${token}` });
   const controller = new AbortController();
   const untrack = trackRequest(controller);
   const timer = setTimeout(() => controller.abort(new TimeoutError(GRAPH_TIMEOUT_TEXT)), timeoutMs);
   try {
-    return await bufferedFetch(fetch, url, { ...init, headers }, controller.signal);
+    return await bufferedFetch(fetch, url, { headers }, controller.signal);
   } catch (error) {
     if (controller.signal.aborted && isLoginError(controller.signal.reason)) throw new GraphError(401, GRAPH_LOGIN_TEXT, "expired");
     if (controller.signal.aborted) throw new TimeoutError(GRAPH_TIMEOUT_TEXT);
@@ -127,14 +96,14 @@ export const PICKER_TIMEOUT_MS = 20_000;
 
 /** 이미 고른 파일과 같은 폴더의 항목(그 파일이 어디에 있든 — 검색·숨김 규칙과 상관없이). */
 export async function siblingsOf(token: string, itemId: string, timeoutMs = PICKER_TIMEOUT_MS): Promise<DriveItem[]> {
-  const res = await graphFetch(`${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}?$select=id,parentReference`, token, {}, undefined, timeoutMs);
+  const res = await graphFetch(`${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}?$select=id,parentReference`, token, timeoutMs);
   if (!res.ok) throw new Error(await readError(res));
   const meta = (await res.json()) as { parentReference?: { id?: string } };
   return listChildren(token, meta.parentReference?.id || "root", timeoutMs);
 }
 
 export async function listChildren(token: string, parentId: string | "root", timeoutMs = PICKER_TIMEOUT_MS): Promise<DriveItem[]> {
-  const res = await graphFetch(childrenUrl(parentId), token, {}, undefined, timeoutMs);
+  const res = await graphFetch(childrenUrl(parentId), token, timeoutMs);
   if (!res.ok) throw new Error(await readError(res));
   const json = (await res.json()) as { value: DriveItem[] };
   return json.value || [];
@@ -177,7 +146,7 @@ export function searchQueriesFor(name: string): string[] {
 export async function searchDrive(token: string, query: string, timeoutMs = PICKER_TIMEOUT_MS): Promise<DriveItem[]> {
   const q = query.replace(/'/g, "''");
   const url = `${GRAPH}/me/drive/root/search(q='${encodeURIComponent(q)}')?$top=40&$select=id,name,folder,file,size,parentReference`;
-  const res = await graphFetch(url, token, {}, undefined, timeoutMs);
+  const res = await graphFetch(url, token, timeoutMs);
   if (!res.ok) throw new Error(await readError(res));
   const json = (await res.json()) as { value: DriveItem[] };
   return json.value || [];
@@ -263,10 +232,6 @@ export interface GraphDeps {
 }
 
 interface RequestOptions {
-  sessionId?: string;
-  /** 서버에서 실행됐는지 모를 실패(5xx·연결 끊김)에도 다시 보내도 되는가. 행 삽입은 false. */
-  idempotent?: boolean;
-  headers?: Record<string, string>;
   /** 이 요청의 시간 제한. 없으면 graphTimeouts.requestMs */
   timeoutMs?: number;
 }
@@ -400,7 +365,6 @@ export class GraphClient {
   async request(url: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<Response> {
     if (this.authFailed && getAuthState() === "expired") throw new GraphError(401, GRAPH_LOGIN_TEXT, "expired");
     if (!this.token || this.forceNext) await this.refreshToken(false);
-    const idempotent = options.idempotent ?? true;
     const timeoutMs = options.timeoutMs ?? graphTimeouts.requestMs;
     let authRetried = false;
     let lastStatus = 0;
@@ -408,14 +372,12 @@ export class GraphClient {
     for (let attempt = 1; attempt <= graphRetry.attempts; attempt++) {
       const headers = new Headers(init.headers);
       headers.set("Authorization", `Bearer ${this.token}`);
-      if (options.sessionId) headers.set("workbook-session-id", options.sessionId);
-      for (const [k, v] of Object.entries(options.headers ?? {})) headers.set(k, v);
-      if (typeof init.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
       let res: Response | null = null;
       try {
         this.requests += 1;
         res = await this.timedFetch(url, { ...init, headers }, timeoutMs);
       } catch (error) {
+        if (error instanceof ExcelWriteBlockedError) throw error;
         // 로그인 만료로 끊긴 요청: 다시 보내지 않는다.
         if (error instanceof GraphError && error.detail === "expired") throw error;
         // 시간 초과·중단은 다시 보내지 않는다(같은 요청이 또 멈추면 '보내는 중…'이 몇 분씩 붙잡힌다).
@@ -426,7 +388,7 @@ export class GraphClient {
         }
         lastStatus = 0;
         lastDetail = error instanceof Error ? error.message : String(error);
-        if (!idempotent || attempt === graphRetry.attempts) break;
+        if (attempt === graphRetry.attempts) break;
         await this.sleep(this.backoff(attempt, null));
         continue;
       }
@@ -452,8 +414,7 @@ export class GraphClient {
         markExpired();
         throw new GraphError(401, GRAPH_LOGIN_TEXT, lastDetail);
       }
-      const retryable = isTransientStatus(res.status) && (idempotent || res.status === 409 || res.status === 423 || res.status === 429);
-      if (!retryable || attempt === graphRetry.attempts) break;
+      if (!isTransientStatus(res.status) || attempt === graphRetry.attempts) break;
       await this.sleep(this.backoff(attempt, res.headers.get("Retry-After")));
     }
     throw new GraphError(lastStatus, explainGraphStatus(lastStatus, lastDetail), lastDetail);
@@ -592,34 +553,6 @@ export class GraphClient {
     return new Uint8Array(await res.arrayBuffer());
   }
 
-  /**
-   * 파일 전체 업로드. 새 달 거래명세서 시트를 만들 때만 쓴다.
-   * ifMatch 를 주면 받은 뒤 다른 곳(PC 엑셀)에서 바뀐 경우 412 로 막혀 덮어쓰지 않는다.
-   */
-  async upload(itemId: string, bytes: Uint8Array, ifMatch?: string, contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"): Promise<void> {
-    const body = new Blob([Uint8Array.from(bytes)], { type: contentType });
-    const guard: Record<string, string> = ifMatch ? { "If-Match": ifMatch } : {};
-    if (bytes.byteLength < 3_500_000) {
-      await this.request(itemContentUrl(itemId), { method: "PUT", body }, { headers: guard, timeoutMs: graphTimeouts.transferMs });
-      return;
-    }
-    // 큰 파일: 업로드 세션. If-Match 는 세션을 만들 때 건다.
-    const session = await this.json<{ uploadUrl: string }>(
-      `${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}/createUploadSession`,
-      { method: "POST", body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "replace" } }) },
-      { headers: guard },
-    );
-    const put = await this.timedFetch(session.uploadUrl, {
-      method: "PUT",
-      headers: { "Content-Length": String(bytes.byteLength), "Content-Range": `bytes 0-${bytes.byteLength - 1}/${bytes.byteLength}` },
-      body,
-    }, graphTimeouts.transferMs);
-    if (!put.ok) {
-      const detail = await readError(put);
-      throw new GraphError(put.status, explainGraphStatus(put.status, detail), detail);
-    }
-  }
-
   /** 통합 문서의 시트 목록(세션 없이 읽기). */
   async worksheetsOf(itemId: string): Promise<GraphSheet[]> {
     const json = await this.json<{ value?: GraphSheet[] }>(`${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}/workbook/worksheets?$select=id,name`);
@@ -662,142 +595,6 @@ export class GraphClient {
     const json = await this.json<{ values?: GraphCell[][] }>(worksheetRangeUrl(itemId, sheetId, address) + "?$select=values");
     return json.values ?? [];
   }
-
-  /** 칸 하나(또는 범위)만 값으로 쓴다. ifMatch 가 있으면 그 사이 파일이 바뀐 경우 412 로 막힌다. */
-  async patchValues(itemId: string, sheetId: string, address: string, values: GraphCell[][], ifMatch?: string): Promise<void> {
-    await this.request(
-      worksheetRangeUrl(itemId, sheetId, address),
-      { method: "PATCH", body: JSON.stringify({ values }) },
-      { headers: ifMatch ? { "If-Match": ifMatch } : {} },
-    );
-  }
-
-  async openWorkbook(itemId: string): Promise<WorkbookSession> {
-    const base = `${GRAPH}/me/drive/items/${encodeURIComponent(itemId)}/workbook`;
-    const session = await this.json<{ id: string }>(`${base}/createSession`, {
-      method: "POST",
-      body: JSON.stringify({ persistChanges: true }),
-    });
-    return new WorkbookSession(this, itemId, session.id);
-  }
 }
 
 export type GraphCell = string | number | null;
-
-export interface RangeBlock {
-  values: GraphCell[][];
-  formulasR1C1: GraphCell[][];
-  valueTypes: string[][];
-}
-
-export interface BatchRequest {
-  method: "GET" | "PATCH" | "POST";
-  url: string;
-  body?: unknown;
-}
-
-export interface BatchResponse {
-  status: number;
-  body?: unknown;
-}
-
-/** 통합 문서 세션. 셀 단위로 읽고 쓴다(파일 전체를 바꾸지 않는다). */
-export class WorkbookSession {
-  readonly client: GraphClient;
-  readonly itemId: string;
-  readonly id: string;
-  private sheets: GraphSheet[] | null = null;
-
-  constructor(client: GraphClient, itemId: string, id: string) {
-    this.client = client;
-    this.itemId = itemId;
-    this.id = id;
-  }
-
-  private get base(): string {
-    return `${GRAPH}/me/drive/items/${encodeURIComponent(this.itemId)}/workbook`;
-  }
-
-  async worksheets(refresh = false): Promise<GraphSheet[]> {
-    if (this.sheets && !refresh) return this.sheets;
-    const json = await this.client.json<{ value: GraphSheet[] }>(`${this.base}/worksheets?$select=id,name`, {}, { sessionId: this.id });
-    this.sheets = json.value || [];
-    return this.sheets;
-  }
-
-  /** 이름이 같은 시트. 앞뒤 공백(예: ' 드림 합정주공', ' PAUT FIELD')은 무시하고도 찾는다. */
-  async sheet(name: string): Promise<GraphSheet | null> {
-    const list = await this.worksheets();
-    return list.find((s) => s.name === name) ?? list.find((s) => s.name.trim() === name.trim()) ?? null;
-  }
-
-  async readValues(sheetId: string, address: string): Promise<GraphCell[][]> {
-    const json = await this.client.json<{ values?: GraphCell[][] }>(
-      worksheetRangeUrl(this.itemId, sheetId, address) + "?$select=values",
-      {},
-      { sessionId: this.id },
-    );
-    // 값이 없는 응답을 '빈 칸'으로 보면 안 된다(빈 시트로 착각해 위쪽 행을 덮어쓴 적이 있음). 읽기 실패로 멈춘다.
-    if (!Array.isArray(json.values)) throw new GraphError(502, `엑셀 범위(${address})를 읽지 못했습니다. 잠시 뒤 다시 시도하세요.`, "no-values");
-    return json.values;
-  }
-
-  /** 범위의 값·R1C1 수식(행을 옮겨도 같은 뜻)·값 종류. */
-  async readBlock(sheetId: string, address: string): Promise<RangeBlock> {
-    const json = await this.client.json<Partial<RangeBlock>>(
-      worksheetRangeUrl(this.itemId, sheetId, address) + "?$select=values,formulasR1C1,valueTypes",
-      {},
-      { sessionId: this.id },
-    );
-    return { values: json.values ?? [], formulasR1C1: json.formulasR1C1 ?? [], valueTypes: json.valueTypes ?? [] };
-  }
-
-  /** formulas 의 null 칸은 바꾸지 않는다. '=' 로 시작하면 수식. */
-  async writeFormulas(sheetId: string, address: string, formulas: GraphCell[][]): Promise<void> {
-    await this.client.request(
-      worksheetRangeUrl(this.itemId, sheetId, address),
-      { method: "PATCH", body: JSON.stringify({ formulas }) },
-      { sessionId: this.id },
-    );
-  }
-
-  /** 행 삽입(아래로 밀기). 다시 보내면 두 번 들어갈 수 있어 잠김·429·401 일 때만 다시 보낸다. */
-  async insertRows(sheetId: string, fromRow: number, count: number): Promise<void> {
-    await this.client.request(
-      worksheetRangeUrl(this.itemId, sheetId, `${fromRow}:${fromRow + count - 1}`) + "/insert",
-      { method: "POST", body: JSON.stringify({ shift: "Down" }) },
-      { sessionId: this.id, idempotent: false },
-    );
-  }
-
-  /**
-   * JSON 배치(한 번에 20개까지). sequential 이면 앞 요청이 끝난 뒤 다음 요청(같은 통합 문서에 쓰기는 하나씩),
-   * 앞 요청이 실패하면 뒤 요청은 424. 돌려주는 값은 requests 와 같은 순서.
-   */
-  async batch(requests: BatchRequest[], sequential: boolean): Promise<BatchResponse[]> {
-    const out: BatchResponse[] = [];
-    for (let start = 0; start < requests.length; start += 20) {
-      const chunk = requests.slice(start, start + 20).map((r, i) => ({
-        id: String(i + 1),
-        method: r.method,
-        url: r.url.slice(GRAPH.length),
-        headers: { "workbook-session-id": this.id, ...(r.body ? { "Content-Type": "application/json" } : {}) },
-        ...(r.body ? { body: r.body } : {}),
-        ...(sequential && i > 0 ? { dependsOn: [String(i)] } : {}),
-      }));
-      const json = await this.client.json<{ responses?: { id: string; status: number; body?: unknown }[] }>(`${GRAPH}/$batch`, {
-        method: "POST",
-        body: JSON.stringify({ requests: chunk }),
-      });
-      const byId = new Map((json.responses ?? []).map((r) => [r.id, r]));
-      for (const r of chunk) out.push({ status: byId.get(r.id)?.status ?? 0, body: byId.get(r.id)?.body });
-    }
-    return out;
-  }
-
-  async close(): Promise<void> {
-    await this.client
-      .request(`${this.base}/closeSession`, { method: "POST" }, { sessionId: this.id, idempotent: false, timeoutMs: 15_000 })
-      .catch(() => undefined);
-  }
-}

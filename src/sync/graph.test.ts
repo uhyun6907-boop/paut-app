@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listRowFormulas, worksheetRangeUrl } from "./graph";
+import { worksheetRangeUrl } from "./graph";
 
 describe("Graph 엑셀 범위", () => {
   it("워크시트 id와 주소를 경로에 넣는다", () => {
@@ -7,26 +7,9 @@ describe("Graph 엑셀 범위", () => {
     expect(url).toContain("/me/drive/items/item%201/workbook/worksheets/%7BABC%7D/range(address='F6:F2500')");
   });
 
-  it("관경 칸은 RIGHT 수식이고 합부는 값이다", () => {
-    const row = listRowFormulas(433, {
-      id: "abc",
-      date: "2026-11-09",
-      line: "HJ-M-099-350A",
-      point: "S01",
-      result: "합격",
-      material: "SPPS380",
-    });
-    expect(row[5]).toBe("HJ-M-099-350A");
-    expect(row[6]).toBe("S01");
-    expect(row[11]).toBe("=RIGHT(F433,4)");
-    expect(row[15]).toBe("합격");
-    expect(row[24]).toBe("abc");
-    expect(row[10]).toBe("SPPS380");
-  });
 });
 
-import { GraphClient, GraphError, graphRetry } from "./graph";
-import { toRangeWrites } from "../excel/cellDiff";
+import { ExcelWriteBlockedError, GraphClient, GraphError, graphRetry } from "./graph";
 
 function scripted(statuses: number[], seen: { url: string; method: string; auth: string }[], retryAfter?: string) {
   return async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -73,31 +56,41 @@ describe("Graph 재시도", () => {
     expect(seen.map((s) => s.auth)).toEqual(["Bearer old", "Bearer new"]);
   });
 
-  it("행 삽입은 5xx 에 다시 보내지 않는다(두 번 들어갈 수 있음)", async () => {
-    const seen: { url: string; method: string; auth: string }[] = [];
-    const c = new GraphClient({ getToken: async () => "t", fetchImpl: scripted([500, 200], seen), sleep: async () => undefined });
-    const err = await c.request("https://graph.microsoft.com/v1.0/x", { method: "POST" }, { idempotent: false }).catch((e) => e);
-    expect((err as GraphError).status).toBe(500);
-    expect(seen).toHaveLength(1);
-  });
 });
 
-describe("칸 쓰기 묶음", () => {
-  it("한 행에서 이어진 칸끼리만 묶고 빈틈은 건드리지 않는다", () => {
-    const ranges = toRangeWrites([
-      { col: "B", row: 522, value: 46337 },
-      { col: "C", row: 522, value: "평일" },
-      { col: "J", row: 522, value: "350A" },
-      { col: "K", row: 522, value: 7 },
-      { col: "P", row: 522, value: "조우현" },
-      { col: "S", row: 522, value: "" },
-    ]);
-    expect(ranges).toEqual([
-      { address: "B522:C522", formulas: [[46337, "평일"]] },
-      { address: "J522:K522", formulas: [["350A", 7]] },
-      { address: "P522", formulas: [["조우현"]] },
-      { address: "S522", formulas: [[""]] },
-    ]);
+describe("앱은 엑셀에 쓰지 않는다: GET 이 아닌 Graph 요청은 fetch 전에 막는다", () => {
+  const item = "https://graph.microsoft.com/v1.0/me/drive/items/ITEM";
+  const writes: [string, string, string?][] = [
+    ["PUT", `${item}/content`, "xlsx"],
+    ["PATCH", `${item}/workbook/worksheets/S/range(address='E6')`, JSON.stringify({ values: [[1]] })],
+    ["PATCH", `${item}/workbook/worksheets/S/range(address='A6:Y6')`, JSON.stringify({ formulas: [["=1"]] })],
+    ["POST", `${item}/workbook/worksheets/S/range(address='6:6')/insert`, JSON.stringify({ shift: "Down" })],
+    ["POST", `${item}/workbook/createSession`, JSON.stringify({ persistChanges: true })],
+    ["POST", `${item}/workbook/createSession`, JSON.stringify({ persistChanges: false })],
+    ["POST", `${item}/workbook/closeSession`],
+    ["POST", `${item}/createUploadSession`, "{}"],
+    ["POST", "https://graph.microsoft.com/v1.0/$batch", JSON.stringify({ requests: [{ id: "1", method: "GET", url: "/me" }] })],
+    ["DELETE", item],
+    ["patch", `${item}/workbook/worksheets/S/range(address='E6')`, "{}"],
+  ];
+
+  it.each(writes)("%s %s → ExcelWriteBlockedError, fetch 는 불리지 않는다", async (method, url, body) => {
+    const seen: { url: string; method: string; auth: string }[] = [];
+    const c = new GraphClient({ getToken: async () => "t", fetchImpl: scripted([], seen), sleep: async () => undefined });
+    const err = await c.request(url, { method, body }).catch((e) => e);
+    expect(err).toBeInstanceOf(ExcelWriteBlockedError);
+    expect(err).toMatchObject({ message: "앱은 엑셀에 쓰지 않음", method: method.toUpperCase(), url });
+    expect(seen).toEqual([]);
+  });
+
+  it("GET(읽기)은 그대로 보낸다. 막힌 쓰기는 다시 보내지 않는다", async () => {
+    const seen: { url: string; method: string; auth: string }[] = [];
+    const c = new GraphClient({ getToken: async () => "t", fetchImpl: scripted([200, 200], seen), sleep: async () => undefined });
+    await c.request(`${item}/workbook/worksheets/S/range(address='E6')?$select=values`);
+    await c.request(`${item}/content`, { method: "GET" });
+    expect(seen.map((s) => s.method)).toEqual(["GET", "GET"]);
+    await c.request(`${item}/content`, { method: "PUT", body: "x" }).catch(() => undefined);
+    expect(seen).toHaveLength(2);
   });
 });
 

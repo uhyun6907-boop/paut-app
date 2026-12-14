@@ -55,6 +55,10 @@ function write(key: string, value: string | null): void {
   }
 }
 
+export function deviceToken(): string | null {
+  return read(DEVICE_KEY);
+}
+
 export function backendEmail(): string | null {
   return read(DEVICE_KEY) ? read(EMAIL_KEY) : null;
 }

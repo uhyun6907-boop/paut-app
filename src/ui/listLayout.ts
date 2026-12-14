@@ -2,7 +2,6 @@
  * 리스트 탭 휴대폰 보기: 걸러진 행 전체를 엑셀 같은 표 하나로, 시트 행 순서 그대로 보인다(날짜로 묶지 않음).
  * 표의 열은 시트 열 순서: 주요 열(날짜·라인·포인트·판정·비고) 또는 모든 열(A–S).
  */
-import { rangesFromPoints } from "../domain/history";
 import { cellText, isDateCol, type LiveCell, type LiveRow } from "../excel/liveList";
 import { columnIndex } from "../excel/ooxml";
 
@@ -40,14 +39,6 @@ export function gridText(cell: Pick<LiveCell, "col" | "value">): string {
   return isDateCol(cell.col) ? dotDate(text) : text;
 }
 
-/** 표에서 row 바로 위·아래 행. 시트에서도 바로 붙은 행일 때만(사이에 다른 날짜·빈 행이 끼면 null). */
-export function adjacentRows(rows: LiveRow[], row: LiveRow): { up: LiveRow | null; down: LiveRow | null } {
-  const at = rows.indexOf(row);
-  const up = rows[at - 1];
-  const down = rows[at + 1];
-  return { up: up && up.row === row.row - 1 ? up : null, down: down && down.row === row.row + 1 ? down : null };
-}
-
 const textOf = (row: LiveRow, col: string): string => {
   const cell = row.cells.find((c) => c.col === col);
   return cell ? cellText(cell).trim() : "";
@@ -64,74 +55,4 @@ export function verdictOf(row: LiveRow): Verdict {
 /** 2026-06-18 → 26.06.18. 날짜 모양이 아니면 그대로. */
 export function dotDate(text: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.slice(2).replace(/-/g, ".") : text;
-}
-
-/** MJDH-D-D-P-58-003-200A → 003, HY-S-035-1-200A → 035-1. 번호를 못 찾으면 라인 전체. */
-export function shortLine(line: string): string {
-  return /(?:^|[-\s])(\d{3}(?:-\d)?)-\d+A\b/.exec(line)?.[1] ?? line;
-}
-
-export interface LinePoints {
-  line: string;
-  short: string;
-  /** S25~S40, R25~R40 */
-  ranges: string;
-}
-
-/** 검사 날짜(E) 하나의 요약. date 가 "" 이면 날짜 없는 행. */
-export interface DateGroup {
-  date: string;
-  rows: LiveRow[];
-  pass: number;
-  fail: number;
-  lines: LinePoints[];
-}
-
-function bucket(rows: LiveRow[], col: string): Map<string, LiveRow[]> {
-  const out = new Map<string, LiveRow[]>();
-  for (const row of rows) {
-    const key = textOf(row, col);
-    const list = out.get(key);
-    if (list) list.push(row);
-    else out.set(key, [row]);
-  }
-  return out;
-}
-
-function linePoints(rows: LiveRow[]): LinePoints[] {
-  const lines = [...bucket(rows, "F")].map(([line, list]) => ({
-    line,
-    short: shortLine(line),
-    ranges: rangesFromPoints(list.map((r) => ({ point: textOf(r, "G"), result: textOf(r, "P") }))).map((r) => r.text).join(", "),
-  }));
-  const shorts = new Set(lines.map((l) => l.short));
-  return shorts.size === lines.length ? lines : lines.map((l) => ({ ...l, short: l.line }));
-}
-
-/** 행을 검사 날짜(E)별로 요약한다. 최근 날짜가 먼저, 날짜 없는 행은 맨 뒤. 묶음 안은 시트 행 순서 그대로. */
-export function summarizeByDate(rows: LiveRow[]): DateGroup[] {
-  return [...bucket(rows, "E")]
-    .sort(([a], [b]) => (!a ? 1 : !b ? -1 : b.localeCompare(a)))
-    .map(([date, list]) => ({
-      date,
-      rows: list,
-      pass: list.filter((r) => verdictOf(r) === "ok").length,
-      fail: list.filter((r) => verdictOf(r) === "bad").length,
-      lines: linePoints(list),
-    }));
-}
-
-/** 리스트의 「수정」 상태와 수정 중 메뉴를 연 행(행 번호). */
-export type ListFocus = { editing: boolean; row: number | null };
-
-export const READ_ONLY: ListFocus = { editing: false, row: null };
-
-/** 「수정」/「완료」. */
-export function toggleEditing(focus: ListFocus): ListFocus {
-  return { editing: !focus.editing, row: null };
-}
-
-/** 「수정」 중에만 행 번호를 눌러 메뉴를 연다. 연 행을 다시 누르면 닫는다. */
-export function toggleRow(focus: ListFocus, row: number): ListFocus {
-  return focus.editing ? { ...focus, row: focus.row === row ? null : row } : focus;
 }

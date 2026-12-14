@@ -1,6 +1,7 @@
 export type ResultKind = "합격" | "불합격";
 
-export type SyncStatus = "local" | "pending" | "syncing" | "synced" | "error";
+/** saved: 저장해 봇에 넘겼고 아직 리스트에 안 보임(앱은 엑셀에 쓰지 않는다). 리스트에 그 줄이 보이면 리스트 값으로 바뀐다. */
+export type SyncStatus = "local" | "pending" | "syncing" | "saved" | "synced" | "error";
 
 /** 동기화 대상 파일. 각각 따로 성공·실패한다. */
 export type SyncFile = "list" | "ilji" | "statement";

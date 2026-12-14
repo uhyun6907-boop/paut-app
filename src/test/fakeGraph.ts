@@ -120,6 +120,14 @@ export class FakeDrive {
     this.hangs = [];
   }
 
+  /** 사람이 PC 엑셀에서 범위 값을 고친 것처럼 바꾼다(앱 요청이 아니므로 log 에 남지 않는다). */
+  async humanEdit(itemId: string, sheetId: string, address: string, values: (string | number | null)[][]): Promise<void> {
+    const path = `/me/drive/items/${itemId}/workbook/worksheets/${sheetId}/range(address='${address}')`;
+    const headers = new Headers({ Authorization: `Bearer ${this.validToken}` });
+    const res = await this.handle("PATCH", path, itemId, headers, { method: "PATCH", body: JSON.stringify({ values }) });
+    if (!res.ok) throw new Error(`humanEdit ${address}: ${res.status}`);
+  }
+
   requests(filter: (e: LogEntry) => boolean): LogEntry[] {
     return this.log.filter(filter);
   }

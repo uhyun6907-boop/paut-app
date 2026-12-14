@@ -10,7 +10,7 @@ import { useMemo, useState } from "react";
 import { dayHistory, NO_WORKLOG_TEXT, workersText, workTimeText, type WorkLogInfo } from "../domain/dayHistory";
 import { FAIL, PASS, type DayStaff, type InspectionRecord } from "../domain/types";
 import { workLogByDate } from "../excel/engine";
-import { dayStaffOn, editSavedRecords, getState, setDayStaff, useSession, type SavedEdit, type StaffEdit } from "../store/session";
+import { BOT_ENTERS_TEXT, dayStaffOn, editSavedRecords, getState, setDayStaff, useSession, type SavedEdit, type StaffEdit } from "../store/session";
 
 /** 기기의 작업일지 사본에 앱이 기억한 그날 검사자·시간(dayStaff)을 덮어쓴다. 입력은 바꾸지 않는다. */
 export function mergeDayStaff(log: Record<string, WorkLogInfo>, dayStaff: Record<string, DayStaff> | undefined): Record<string, WorkLogInfo> {
@@ -139,22 +139,21 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
     if (staffChanged) notes.push(`검사자·시간 → ${[staff.insp1, staff.insp2].filter(Boolean).join(" · ") || "없음"} ${staff.timeStart || "-"}–${staff.timeEnd || "-"}`);
     if (!edits.length && !staffChanged) return onDone("바뀐 것이 없습니다.");
     const dels = edits.filter((e) => e.delete).length;
-    const head = dels ? `${dels}개를 지웁니다(엑셀 리스트·작업일지·명세서에서도 빠짐).\n` : "";
-    if (!window.confirm(`${head}이렇게 바꿀까요? 바로 엑셀에 보냅니다.\n\n${notes.join("\n")}`)) return;
+    const head = dels ? `${dels}개를 지웁니다.\n` : "";
+    if (!window.confirm(`${head}이렇게 바꿀까요? ${BOT_ENTERS_TEXT}.\n\n${notes.join("\n")}`)) return;
     setBusy(true);
     try {
       let n = 0;
       let staffNote = "";
       if (edits.length) {
-        // 고친 기록이 새 날짜의 검사자·시간을 작업일지까지 실어 간다.
         n = await editSavedRecords(edits, staffChanged ? { date: newDate, staff } : undefined);
-        if (staffChanged) staffNote = " · 검사자·시간 함께 보냄";
+        if (staffChanged) staffNote = " · 검사자·시간 함께 고침";
       } else if (staffChanged) {
         // 이 현장 기록만: 같은 날 다른 현장(다른 사람)의 검사자까지 바꾸지 않게.
         const ids = getState().records.filter((r) => r.date === date && r.site === site && !r.deleted).map((r) => r.id);
-        staffNote = (await setDayStaff(date, staff, ids)) ? "검사자·시간 작업일지에 보내는 중" : "검사자·시간은 그날 기록이 없어 보내지 못함";
+        staffNote = (await setDayStaff(date, staff, ids)) ? "검사자·시간 고침" : "검사자·시간은 그날 기록이 없어 바꾸지 못함";
       }
-      onDone(`${n ? `기록 ${n}개 고침 · 엑셀에 보내는 중` : "기록은 그대로"}${staffNote}`);
+      onDone(`${n ? `기록 ${n}개 고침 · ${BOT_ENTERS_TEXT}` : "기록은 그대로"}${staffNote}`);
     } finally {
       setBusy(false);
     }
@@ -227,7 +226,7 @@ function DayEditor({ date, site, recs, sites, onDone }: { date: string; site: st
       ))}
       <div className="de-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => onDone("")}>취소</button>
-        <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? "보내는 중…" : "저장"}</button>
+        <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? "저장 중…" : "저장"}</button>
       </div>
     </div>
   );

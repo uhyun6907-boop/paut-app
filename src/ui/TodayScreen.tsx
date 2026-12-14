@@ -409,7 +409,7 @@ export function TodayScreen({ view = "all" }: { view?: "all" | "lines" }) {
               )}
             </div>
           </div>
-          <span className={`badge ${rec.result === PASS ? "ok" : rec.result === FAIL ? "ng" : "wait"} ${rec.sync === "error" ? "bad" : rec.sync === "synced" ? "" : "wait"}`}>
+          <span className={`badge ${rec.result === PASS ? "ok" : rec.result === FAIL ? "ng" : "wait"} ${rec.sync === "error" ? "bad" : rec.sync === "synced" || rec.sync === "saved" ? "" : "wait"}`}>
             {rec.result || "미판정"}
           </span>
         </div>

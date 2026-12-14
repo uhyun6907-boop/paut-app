@@ -18,27 +18,24 @@ import {
   fileOf,
   workLogByDate,
   listLabel,
-  mirrorRowMove,
   rememberBaseline,
   rememberWork,
   restoreStatementOwnership,
   sheetNameFor,
   statementOwnership,
   statementSkipReason,
-  syncGraph,
   syncPendingDemo,
   type BookKind,
-  type GraphSyncOutcome,
   type StatementOwnership,
 } from "../excel/engine";
 import { backendEnabled } from "../sync/backend";
-import { accessToken, completeRedirect, currentAccount, LOGIN_NEEDED_TEXT, loginRedirect, logoutRedirect, resolveClientId } from "../sync/msal";
-import { downloadItem, GRAPH_LOGIN_TEXT, GRAPH_TIMEOUT_TEXT, GraphClient } from "../sync/graph";
-import { getAuthState, isLoginError, isLoginFailureText as authLoginText, onAuthChange, type AuthState } from "../sync/authState";
-import { ABORTED_TEXT, isTimeoutLike, TOKEN_TIMEOUT_TEXT } from "../sync/timeout";
+import { queueBotEntries } from "../sync/botQueue";
+import { accessToken, completeRedirect, currentAccount, loginRedirect, logoutRedirect, resolveClientId } from "../sync/msal";
+import { downloadItem, GraphClient } from "../sync/graph";
+import { getAuthState, onAuthChange, type AuthState } from "../sync/authState";
 import { listBookOf, listSheetOf, parseListWorkbook, rerouteGmRecords } from "../excel/listBook";
 import { unzipXlsx } from "../excel/ooxml";
-import { checkListRows, mergeListChecks } from "../excel/listCheck";
+import { checkListRows } from "../excel/listCheck";
 import { defaultDayType } from "../excel/iljiBook";
 import { kvGet, kvSet } from "./db";
 import { aggregateSteps } from "./syncStatus";
@@ -85,6 +82,8 @@ const emptyConfig = (): AppConfig => ({
 
 /** 새 작업 날짜의 기본 검사자: 조우현 한 명(검사자 2는 비움). 그날 저장해 둔 값이 있으면 그 값. */
 export const DEFAULT_INSPECTOR = "조우현";
+export const BOT_ENTERS_TEXT = "엑셀은 봇이 입력";
+export const BOT_EDITS_TEXT = "엑셀은 봇이 입력해요";
 
 function emptyMeta(): DayMeta {
   return {
@@ -156,7 +155,7 @@ function baselineOf(meta: DayMeta, sites: string[]): DayMeta["draftBaseline"] {
 }
 
 function wasSent(rec: InspectionRecord): boolean {
-  return !!rec.excelRow || !!rec.steps || rec.src !== "user" || !!rec.movedFrom?.length;
+  return !!rec.excelRow || !!rec.steps || rec.src !== "user" || !!rec.movedFrom?.length || rec.lastSaved?.sync === "saved";
 }
 
 function neverSent(rec: InspectionRecord): boolean {
@@ -438,39 +437,17 @@ async function persistConfig(): Promise<void> {
 }
 
 let syncing = false;
-let syncAgain: SyncOptions | null = null;
+let syncAgain = false;
 let currentRun: Promise<void> = Promise.resolve();
-/** 다음 동기화의 첫 토큰은 캐시 없이 새로 받는다(로그인 직후·로그인 끊김·401 뒤). */
-let freshTokenNext = false;
+let handover: Promise<void> = Promise.resolve();
 
-interface RunCtl {
-  client: GraphClient | null;
-}
-
-/** 로그인이 끊겨(또는 새 토큰으로도 401) 못 보낸 단계 문구. 실패가 아니라 '로그인 대기'. */
-export function isLoginFailureText(message?: string): boolean {
-  return !!message && (authLoginText(message) || message.includes(LOGIN_NEEDED_TEXT) || message.includes(GRAPH_LOGIN_TEXT));
-}
-
-/** 지금 돌고 있는 동기화 묶음(만료 때 바로 끊는다). */
-let activeCtl: RunCtl | null = null;
-
-/**
- * 전역 인증 상태가 바뀌면 화면을 바로 맞춘다.
- * - expired/signedOut: '로그인 필요'를 켜고 '보내는 중'을 즉시 끈다. 진행 중 묶음의 Graph 요청은 끊는다
- *   (끝난 파일은 그대로, 남은 파일은 대기). 동기화가 끝나기를 기다리지 않는다.
- * - ok(화면 복귀 확인 등으로 다시 살아남): '로그인 필요'를 끄고 대기 기록을 새 토큰으로 보낸다.
- */
 function handleAuthChange(next: AuthState): void {
   const graph = state.config.syncMode === "graph";
   if (next === "expired" || next === "signedOut") {
-    freshTokenNext = true;
-    activeCtl?.client?.abort();
     patch({ auth: next, loginNeeded: graph ? true : state.loginNeeded, syncing: false });
     return;
   }
   if (next === "ok" && graph && state.loginNeeded && state.ready) {
-    freshTokenNext = true;
     patch({ auth: next, loginNeeded: false });
     if (jobs().length) requestSync();
     return;
@@ -479,67 +456,57 @@ function handleAuthChange(next: AuthState): void {
 }
 onAuthChange(handleAuthChange);
 
-/** 응답이 없어(시간 초과·중단) 못 보낸 단계 문구. 실패가 아니라 대기. */
-function isStallFailureText(message?: string): boolean {
-  return !!message && (message.includes(GRAPH_TIMEOUT_TEXT) || message.includes(TOKEN_TIMEOUT_TEXT) || message.includes(ABORTED_TEXT));
-}
-
-export interface SyncOptions {
-  /** 이미 보낸 앱 기록이 작업일지·거래명세서에 빠졌는지 확인해 채운다. 앱 시작·다시 시도 때. */
-  backfill?: boolean;
-  /** 백필 때 검사리스트 파일도 받아 Y열 앱 ID 행을 찾는다(다시 시도 버튼). */
-  scanList?: boolean;
-}
-
-function mergeOptions(a: SyncOptions | null, b: SyncOptions): SyncOptions {
-  return { backfill: !!(a?.backfill || b.backfill), scanList: !!(a?.scanList || b.scanList) };
-}
-
-function requestSync(options: SyncOptions = {}): void {
-  if (state.config.syncMode === "graph" && !state.online) {
-    // 오프라인: 조용히 넘기지 않는다. 기록은 대기로 남고, 연결되면 bindOnline 이 다시 부른다.
-    const waiting = jobs().length;
-    const report: SyncReport = {
-      ...(state.syncReport ?? { files: emptyFiles() }),
-      at: Date.now(),
-      offline: true,
-    };
-    patch({ syncReport: report });
-    void kvSet("syncReport", report);
-    if (waiting) toast(`오프라인 · ${waiting}건 대기. 연결되면 자동으로 엑셀에 보냅니다`);
-    return;
-  }
-  if (state.config.syncMode === "graph" && getAuthState() === "expired") {
-    // 토큰이 죽었다: 보내기를 시작하지 않는다('보내는 중' 없이 바로 '로그인 필요'). 기록은 대기로 남는다.
-    freshTokenNext = true;
-    if (!state.loginNeeded || state.syncing) patch({ loginNeeded: true, syncing: false });
+function requestSync(): void {
+  if (state.config.syncMode === "graph") {
+    handover = handover.then(handOverToBot).catch((error) => console.warn("봇에 넘기기 오류", error));
     return;
   }
   if (syncing) {
-    syncAgain = mergeOptions(syncAgain, options);
+    syncAgain = true;
     return;
   }
   syncing = true;
   patch({ syncing: true });
-  const ctl: RunCtl = { client: null };
-  activeCtl = ctl;
-  currentRun = runSync(options, ctl)
+  currentRun = runDemoSync()
     .catch((error) => console.warn("동기화 오류", error))
     .finally(() => {
       syncing = false;
-      activeCtl = null;
       if (state.syncing) patch({ syncing: false });
       if (syncAgain) {
-        const next = syncAgain;
-        syncAgain = null;
-        requestSync(next);
+        syncAgain = false;
+        requestSync();
       }
     });
 }
 
-/** 진행 중인 동기화가 끝날 때까지 기다린다(테스트용). */
 export async function syncIdle(): Promise<void> {
+  await handover;
   for (let i = 0; i < 10 && syncing; i++) await currentRun;
+}
+
+async function handOverToBot(): Promise<void> {
+  if (!state.online) return;
+  const handed = jobs();
+  if (handed.length) {
+    const toBot = handed.filter((r) => r.steps?.list?.status !== "done");
+    for (const rec of handed) {
+      rec.sync = toBot.includes(rec) ? "saved" : "synced";
+      rec.syncError = undefined;
+    }
+    state.records = state.records.filter((r) => !(r.deleted && r.sync === "synced"));
+    patch({ records: [...state.records] });
+    await persistRecords();
+    void queueBotEntries(toBot);
+  }
+  if (state.loginNeeded) return;
+  const { client } = liveListClient();
+  const listGmError = client ? await ensureListGm(client) : null;
+  if (listGmError && !state.syncReport?.lists?.listGm) {
+    const base = state.syncReport ?? { at: Date.now(), files: emptyFiles() };
+    const report: SyncReport = { ...base, lists: { ...(base.lists ?? {}), listGm: { status: "error", message: listGmError } } };
+    state.syncReport = report;
+    patch({ syncReport: report });
+  }
 }
 
 function emptyFiles(): SyncReport["files"] {
@@ -559,11 +526,7 @@ export function retrySync(): void {
   }
   patch({ records: [...state.records] });
   void persistRecords();
-  if (state.config.syncMode === "graph" && !state.online) {
-    requestSync();
-    return;
-  }
-  requestSync({ backfill: true, scanList: true });
+  requestSync();
 }
 
 function dropErrorSteps(steps: FileSteps | undefined): FileSteps | undefined {
@@ -582,7 +545,7 @@ const OWNERSHIP_KEY = "statementOwned";
 /** 앱에서 지운 현장(지성 브레인, 택지 드림)의 기록은 숨기기만 하고 어디에도 보내지 않는다(삭제도 보내지 않음). */
 function isJob(r: InspectionRecord): boolean {
   if (isRemovedSite(r.site)) return false;
-  return r.sync !== "local" && r.result !== "없음" && (r.sync === "pending" || r.sync === "error" || (!!r.deleted && r.sync !== "synced"));
+  return r.sync !== "local" && r.result !== "없음" && (r.sync === "pending" || r.sync === "error" || (!!r.deleted && r.sync !== "synced" && r.sync !== "saved"));
 }
 
 function jobs(): InspectionRecord[] {
@@ -777,77 +740,33 @@ async function commitDayNow(): Promise<void> {
   const places = state.records.filter((rec) => !rec.deleted && sites.includes(rec.site) && rec.date === workDate && rec.result === PASS).length;
   patch({ records: [...state.records] });
   await persistRecords();
-  toast(sites.length > 1 ? `저장됨 · ${sites.length}개 현장 ${places}개소` : `저장됨 · ${places}개소`);
+  const saved = sites.length > 1 ? `저장됨 · ${sites.length}개 현장 ${places}개소` : `저장됨 · ${places}개소`;
+  toast(state.config.syncMode === "graph" ? `${saved} · ${BOT_ENTERS_TEXT}` : saved);
   requestSync();
 }
 
 export { inspectorsOnDate };
 
-async function runSync(options: SyncOptions, ctl: RunCtl): Promise<void> {
+async function runDemoSync(): Promise<void> {
   const pending = jobs();
-  const graph = state.config.syncMode === "graph";
   if (state.syncReport?.offline) patch({ syncReport: { ...state.syncReport, offline: false } });
-  if (!pending.length && !(graph && options.backfill && hasAnyFile())) return;
-  const clientId = graph ? resolveClientId(state.config.clientId) : "";
-  if (graph && !(await loginReady(clientId))) return;
+  if (!pending.length) return;
   for (const rec of pending) rec.sync = "syncing";
   patch({ records: [...state.records] });
   try {
     const alive = state.records.filter((r) => !r.deleted || pending.includes(r));
-    if (graph) {
-      let loginLost = false;
-      const fresh = freshTokenNext;
-      freshTokenNext = false;
-      const client = new GraphClient({
-        // 동기화 중에는 화면을 넘기지 않는다(interactive:false). 도중에 로그인이 끊기면 그 기록은 대기로 되돌린다.
-        getToken: (force) =>
-          accessToken(clientId, { forceRefresh: force, interactive: false }).catch((error) => {
-            if (isLoginError(error)) loginLost = true;
-            throw error;
-          }),
-        // 로그인 직후 첫 동기화는 캐시된 옛 토큰을 쓰지 않는다.
-        freshToken: fresh,
-      });
-      ctl.client = client;
-      const outcome = await syncGraph({
-        client,
-        jobs: pending,
-        all: alive,
-        config: state.config,
-        meta: state.meta,
-        backfill: options.backfill,
-        scanList: options.scanList,
-      });
-      // 새 토큰으로도 401 → 로그인이 실제로 끊긴 것. 실패가 아니라 '로그인 대기'.
-      if (client.authFailed) loginLost = true;
-      deferSoftFailures(outcome);
-      applyOutcome(pending, outcome);
-      for (const [kind, file] of outcome.files) await rememberFile(kind, file);
-      if (loginLost) {
-        freshTokenNext = true;
-        patch({ loginNeeded: true });
-      }
-      // 군포·마전 리스트를 아직 안 받았으면 대기 기록을 다 보낸 뒤 받아 현장·기록을 채운다(다른 파일을 막지 않음).
-      const listGmError = loginLost || client.stalled || client.isAborted ? null : await ensureListGm(client);
-      if (listGmError && state.syncReport && !state.syncReport.lists?.listGm) {
-        const report: SyncReport = { ...state.syncReport, lists: { ...(state.syncReport.lists ?? {}), listGm: { status: "error", message: listGmError } } };
-        state.syncReport = report;
-        patch({ syncReport: report });
-      }
-    } else {
-      const results = syncPendingDemo(pending, alive, state.config, state.meta);
-      for (const rec of pending) {
-        const res = results.get(rec.id);
-        if (!res) continue;
-        if (res.excelRow && res.excelRow > 0) rec.excelRow = res.excelRow;
-        // 전송 중에 다시 고쳐진 기록(예: S를 눌러 따라 바뀐 R)은 "local" 로 남겨 다음 저장 때 다시 보낸다.
-        if (rec.sync !== "syncing") continue;
-        rec.sync = res.status;
-        if (rec.sync === "synced") delete rec.movedFrom;
-        rec.syncNote = res.note;
-        rec.syncError = res.error;
-        rec.steps = res.steps;
-      }
+    const results = syncPendingDemo(pending, alive, state.config, state.meta);
+    for (const rec of pending) {
+      const res = results.get(rec.id);
+      if (!res) continue;
+      if (res.excelRow && res.excelRow > 0) rec.excelRow = res.excelRow;
+      // 전송 중에 다시 고쳐진 기록(예: S를 눌러 따라 바뀐 R)은 "local" 로 남겨 다음 저장 때 다시 보낸다.
+      if (rec.sync !== "syncing") continue;
+      rec.sync = res.status;
+      if (rec.sync === "synced") delete rec.movedFrom;
+      rec.syncNote = res.note;
+      rec.syncError = res.error;
+      rec.steps = res.steps;
     }
     state.records = state.records.filter((r) => !(r.deleted && r.sync === "synced"));
     patch({ records: [...state.records] });
@@ -857,12 +776,10 @@ async function runSync(options: SyncOptions, ctl: RunCtl): Promise<void> {
     scheduleBookSave();
   } catch (error) {
     const message = error instanceof Error ? error.message : "동기화에 실패했습니다.";
-    // 로그인 끊김·시간 초과는 실패가 아니라 대기(다시 시도·로그인 뒤 그대로 보낸다).
-    const soft = isLoginError(error) || isTimeoutLike(error) || isLoginFailureText(message) || isStallFailureText(message);
     for (const rec of pending) {
       if (rec.sync === "syncing") {
-        rec.sync = soft ? "pending" : "error";
-        rec.syncError = soft ? undefined : message;
+        rec.sync = "error";
+        rec.syncError = message;
       }
     }
     patch({ records: [...state.records] });
@@ -871,125 +788,10 @@ async function runSync(options: SyncOptions, ctl: RunCtl): Promise<void> {
   }
 }
 
-/**
- * 동기화 전에 조용히 토큰을 받아 본다. 로그인이 필요하면 기록을 실패로 바꾸지 않고(대기 유지)
- * '로그인 필요' 배너만 띄운다. 로그인하고 돌아오면 doInit 이 대기열을 바로 보낸다.
- * 네트워크 등 다른 오류는 그대로 진행해 파일별 이유를 보여 준다.
- */
-async function loginReady(clientId: string): Promise<boolean> {
-  try {
-    await accessToken(clientId, { interactive: false });
-  } catch (error) {
-    if (isLoginError(error)) {
-      freshTokenNext = true;
-      if (!state.loginNeeded) {
-        const waiting = jobs().length;
-        patch({ loginNeeded: true });
-        if (waiting) toast(`Microsoft 로그인 필요 · ${waiting}건 대기 중`);
-      }
-      return false;
-    }
-    if (isTimeoutLike(error)) {
-      // 토큰 응답이 없다: 기다리지 않고 대기로 둔다('보내는 중'이 붙잡히지 않게).
-      const waiting = jobs().length;
-      toast(waiting ? `${TOKEN_TIMEOUT_TEXT} (${waiting}건)` : TOKEN_TIMEOUT_TEXT);
-      return false;
-    }
-    return true;
-  }
-  const account = currentAccount(clientId);
-  if (state.loginNeeded || (account && account !== state.account)) patch({ loginNeeded: false, account: account ?? state.account });
-  return true;
-}
-
-/** 로그인 끊김·시간 초과로 실패한 단계 표시를 지운다(그 파일은 대기 → 로그인·다시 시도 뒤 다시 보낸다). */
-function deferSoftSteps(steps: FileSteps | undefined): FileSteps | undefined {
-  if (!steps) return steps;
-  const next: FileSteps = {};
-  for (const file of SYNC_FILES) {
-    const st = steps[file];
-    if (st && !(st.status === "error" && (isLoginFailureText(st.message) || isStallFailureText(st.message)))) next[file] = st;
-  }
-  return next;
-}
-
-/**
- * 로그인이 끊겨(LoginRequiredError·새 토큰으로도 401) 또는 응답이 없어(시간 초과·중단) 실패한 단계는 실패가 아니라 대기다.
- * 다른 실패(409·412·423·400·네트워크 등)는 Graph 가 준 실제 이유 그대로 실패로 남긴다.
- */
-function deferSoftFailures(outcome: Pick<GraphSyncOutcome, "steps" | "report">): void {
-  for (const rec of state.records) rec.steps = deferSoftSteps(rec.steps);
-  for (const [id, steps] of outcome.steps) outcome.steps.set(id, deferSoftSteps(steps) ?? {});
-  for (const file of SYNC_FILES) {
-    const f = outcome.report.files[file];
-    if (f.status === "error" && isLoginFailureText(f.message)) outcome.report.files[file] = { status: "idle", message: "로그인 대기" };
-    else if (f.status === "error" && isStallFailureText(f.message)) outcome.report.files[file] = { status: "idle", message: "응답 없음 · 대기" };
-  }
-  if (outcome.report.lists) {
-    for (const [book, f] of Object.entries(outcome.report.lists)) {
-      if (f?.status === "error" && (isLoginFailureText(f.message) || isStallFailureText(f.message))) {
-        outcome.report.lists = { ...outcome.report.lists, [book]: { status: "idle", message: isLoginFailureText(f.message) ? "로그인 대기" : "응답 없음 · 대기" } };
-      }
-    }
-  }
-}
-
-/** 저장된 지난 보고서의 로그인·시간 초과 실패 줄을 대기로 바꾼다(다시 켰을 때 옛 '만료' 문구가 남지 않게). */
 function sanitizeReport(report: SyncReport): void {
-  deferSoftFailures({ steps: new Map(), report });
-}
-
-function hasAnyFile(): boolean {
-  const f = state.config.files;
-  return !!(f.list?.id || fileOf(state.config, "listGm")?.id || f.ilji?.id || f.statement?.id);
-}
-
-function applyOutcome(pending: InspectionRecord[], outcome: GraphSyncOutcome): void {
-  const jobIds = new Set(pending.map((r) => r.id));
-  for (const { id, patch } of outcome.pulled) {
-    const rec = state.records.find((r) => r.id === id);
-    if (rec) Object.assign(rec, patch);
-  }
-  if (outcome.discovered.length) {
-    const known = new Set(state.records.map((r) => r.id));
-    const fresh = outcome.discovered.filter((r) => !known.has(r.id)).map((r) => ({ ...r, sync: "synced" as const }));
-    state.records = [...state.records, ...fresh];
-  }
-  for (const rec of state.records) {
-    const changed = outcome.steps.get(rec.id);
-    // 같은 라인 앱 행을 다시 정렬하면 이번 묶음이 아닌 기록의 행 번호도 바뀐다.
-    const row = outcome.excelRows.get(rec.id);
-    if (row && row > 0) rec.excelRow = row;
-    if (!changed && !jobIds.has(rec.id)) continue;
-    if (jobIds.has(rec.id) && rec.sync !== "syncing") continue; // 보내는 사이 다시 고친 기록: 다음 저장 때 처음부터.
-    if (changed) rec.steps = { ...(rec.steps ?? {}), ...changed };
-    const agg = aggregateSteps(rec.steps);
-    if (jobIds.has(rec.id)) {
-      rec.sync = agg.status;
-      rec.syncError = agg.error;
-      rec.syncNote = agg.note;
-      if (rec.sync === "synced") delete rec.movedFrom;
-    } else if (agg.status === "error") {
-      // 백필 대상(이미 리스트에는 있음)이 작업일지·명세서에서 실패 → 대기열에 남겨 다시 켜도 재시도한다.
-      rec.sync = "error";
-      rec.syncError = agg.error;
-    } else if (rec.sync === "error" && agg.status === "synced") {
-      rec.sync = "synced";
-      rec.syncError = undefined;
-    } else if (agg.status === "pending" && SYNC_FILES.some((f) => rec.steps?.[f]?.status === "wait")) {
-      // 백필 대상인데 거래명세서 그 달 시트가 아직 없다 → 대기열에 넣어 시트가 생기면 다음 동기화 때 채운다.
-      rec.sync = "pending";
-      rec.syncError = undefined;
-    }
-  }
-  // 리스트 숫자 점검: 이번에 다시 본 날짜·라인은 새 결과로, 안 본 것은 지난 결과를 그대로 남긴다(맞을 때까지 계속 보임).
-  outcome.report.listChecks = mergeListChecks(state.syncReport?.listChecks, outcome.report.listChecked, outcome.report.listChecks);
-  outcome.report.listChecked = undefined;
-  state.syncReport = outcome.report;
-  patch({ syncReport: outcome.report });
-  void kvSet("syncReport", outcome.report);
-  const failed = SYNC_FILES.filter((f) => outcome.report.files[f].status === "error").map((f) => SYNC_FILE_LABEL[f]);
-  if (failed.length) toast(`${failed.join("·")} 반영 실패 · 위의 '다시 시도'를 누르세요`);
+  report.files = emptyFiles();
+  report.lists = undefined;
+  report.offline = undefined;
 }
 
 /** 리스트 숫자 점검 알림을 '확인함'으로 닫는다. */
@@ -1002,26 +804,6 @@ export function dismissListChecks(): void {
 }
 
 let initOnce: Promise<void> | null = null;
-
-/**
- * 아전 군포 기록의 명세서 '건너뜀'·'실패' 표시를 지운다(예전 판이 남긴 것: 건너뜀, 01 파일을 못 찾음 실패).
- * 다음 동기화가 다시 정한다(지금은 01 파일 전용 입력 전까지 '대기'). 명세서 실패만 있던 기록은 실패에서 대기로. 바꿨으면 true.
- */
-export function reopenAjeonStatement(records: InspectionRecord[]): boolean {
-  let changed = false;
-  for (const rec of records) {
-    if (rec.site.replace(/\s+/g, "").replace(/PA$/i, "") !== "아전군포") continue;
-    const st = rec.steps?.statement?.status;
-    if (st !== "skip" && st !== "error") continue;
-    rec.steps = { ...rec.steps, statement: undefined };
-    if (rec.sync === "error" && !SYNC_FILES.some((f) => rec.steps?.[f]?.status === "error")) {
-      rec.sync = "pending";
-      rec.syncError = undefined;
-    }
-    changed = true;
-  }
-  return changed;
-}
 
 export function initSession(): Promise<void> {
   if (!initOnce) initOnce = doInit().catch((error) => {
@@ -1043,17 +825,6 @@ async function doInit(): Promise<void> {
     restoreStatementOwnership(savedOwnership);
     // 보내는 중에 앱이 꺼졌으면 그 기록은 다시 보낸다(이미 끝난 파일은 steps 로 건너뜀).
     for (const rec of savedRecords ?? []) if (rec.sync === "syncing") rec.sync = "pending";
-    // 예전 판이 '실패'로 남긴 로그인 만료(401)·시간 초과 단계는 대기로 되돌린다(로그인·다시 켜면 새 토큰으로 다시 보낸다).
-    let hadLoginFailure = false;
-    for (const rec of savedRecords ?? []) {
-      if (!rec.steps || !SYNC_FILES.some((f) => rec.steps?.[f]?.status === "error")) continue;
-      if (SYNC_FILES.some((f) => rec.steps?.[f]?.status === "error" && isLoginFailureText(rec.steps[f]?.message))) hadLoginFailure = true;
-      rec.steps = deferSoftSteps(rec.steps);
-      if (rec.sync === "error" && !SYNC_FILES.some((f) => rec.steps?.[f]?.status === "error")) {
-        rec.sync = "pending";
-        rec.syncError = undefined;
-      }
-    }
     const clientId = resolveClientId(savedConfig?.clientId ?? "");
     // 토큰 요청보다 먼저 Microsoft 응답 처리 + 캐시 계정 복원. 응답 처리 실패여도 캐시된 계정은 남는다.
     const redirected = clientId
@@ -1062,7 +833,10 @@ async function doInit(): Promise<void> {
           return null;
         })
       : null;
-    if (savedReport) sanitizeReport(savedReport);
+    if (savedReport) {
+      sanitizeReport(savedReport);
+      await kvSet("syncReport", savedReport);
+    }
     await loadBooks();
     let records = savedRecords;
     let inspectors: string[] = [];
@@ -1089,16 +863,11 @@ async function doInit(): Promise<void> {
       forgetLegacyUnsaved();
     }
     if (records && rerouteGmRecords(records)) await kvSet("records", records);
-    // 예전 판은 아전 군포 명세서를 '건너뜀'으로 남겼다. 이제 01(아전·승재) 파일에 쓰므로 그 표시를 지워
-    // 백필(최근 62일)이 01 파일의 그 날짜·관경 줄을 확인하고 없으면 채우게 한다.
-    if (records && reopenAjeonStatement(records)) await kvSet("records", records);
     const knownSites = sitesOf(records);
     if (!meta.lastSite || !knownSites.includes(meta.lastSite)) {
       meta.lastSite = knownSites.includes("드림 합정주공") ? "드림 합정주공" : knownSites[0] || "";
     }
     if (redirected?.fromRedirect && config.syncMode !== "graph") config.syncMode = "graph";
-    // Microsoft 에서 막 돌아왔거나 지난번에 로그인 문제로 멈췄으면 첫 동기화는 새 토큰으로(캐시된 옛 토큰을 쓰지 않음).
-    if (redirected?.fromRedirect || hadLoginFailure) freshTokenNext = true;
     if (!savedConfig || redirected?.fromRedirect) await kvSet("config", config);
     patch({
       ready: true,
@@ -1117,7 +886,7 @@ async function doInit(): Promise<void> {
     await checkWorkDate();
     // 다시 켜면: 대기·실패를 보내고, OneDrive 모드면 이미 리스트에 들어간 앱 기록 중 작업일지·명세서에 빠진 것도 채운다.
     if (config.syncMode === "graph") {
-      requestSync({ backfill: true });
+      requestSync();
       // 보낼 것을 다 보낸 뒤 모든 현장 리스트를 읽어 앱 기록을 엑셀과 똑같이 맞춘다(리스트가 정답).
       // (테스트는 요청 기록을 따지므로 자동으로는 돌리지 않고, 따로 부른다.)
       if (!import.meta.env.VITEST) {
@@ -1681,56 +1450,6 @@ function withoutReinspect(parentId: string): { draftCards: Record<string, DraftC
 
 export function removeRecord(id: string, quiet = false): Promise<void> {
   return enqueue(() => removeRecordNow(id, quiet));
-}
-
-/** 리스트 탭 「리페어 처리」: 입력 탭 리페어 처리와 같다(불합격 · S면 짝 R 도 · 재검사 회색 카드). 저장까지 바로 한다. */
-export function repairSavedRecord(id: string): Promise<void> {
-  return commitListAction(id, async (rec) => {
-    await setResultNow(rec.id, FAIL);
-    addReinspectDraft(rec.id, canonicalPoint(rec.point) ?? rec.point, scopeOf(rec));
-  });
-}
-
-/** 리스트 탭 「삭제」: 그 기록 하나만 지운다. 엑셀은 행과 순번을 남기고 내용만 비운다. 저장까지 바로 한다. */
-export function deleteSavedRecord(id: string): Promise<void> {
-  return commitListAction(id, (rec) => {
-    markDeleted(rec);
-    dropReinspectOf(rec.id);
-  });
-}
-
-/** 리스트 탭에서 바꾼 기록(따라 바뀐 짝 R 포함)을 저장 버튼 없이 바로 엑셀 대기열에 넣는다. 초기화로 되돌아가지 않는다. */
-function commitListAction(id: string, change: (rec: InspectionRecord) => void | Promise<void>): Promise<void> {
-  return enqueue(async () => {
-    const rec = state.records.find((r) => r.id === id && !r.deleted);
-    if (!rec) return;
-    const unsavedBefore = new Set(state.records.filter((r) => r.sync === "local").map((r) => r.id));
-    const draftsBefore = state.meta.draftCards;
-    await change(rec);
-    for (const r of state.records) if (r.sync === "local" && (r.id === id || !unsavedBefore.has(r.id))) queueLocal(r);
-    state.meta = { ...state.meta, draftBaseline: carryDraftChanges(state.meta, draftsBefore, rec.site) };
-    patch({ records: [...state.records], meta: state.meta });
-    await persistRecords();
-    await persistMeta();
-    requestSync();
-  });
-}
-
-/** 저장해 둔 회색 카드 모습에 이번에 더하고 뺀 카드만 옮긴다(그 밖의 저장 안 한 회색 카드 변화는 그대로 미저장). */
-function carryDraftChanges(meta: DayMeta, before: DayMeta["draftCards"], site: string): DayMeta["draftBaseline"] {
-  const base = meta.draftBaseline?.[site];
-  if (!base) return meta.draftBaseline;
-  const old = siteDrafts(before, site);
-  const now = siteDrafts(meta.draftCards, site);
-  const ids = (lists: Record<string, DraftCard[]>) => new Set(Object.values(lists).flat().map((card) => card.id));
-  const oldIds = ids(old);
-  const nowIds = ids(now);
-  const next: Record<string, DraftCard[]> = {};
-  for (const key of new Set([...Object.keys(base), ...Object.keys(now)])) {
-    const list = [...(base[key] ?? []).filter((card) => !oldIds.has(card.id) || nowIds.has(card.id)), ...(now[key] ?? []).filter((card) => !oldIds.has(card.id))];
-    if (list.length) next[key] = structuredClone(list);
-  }
-  return { ...meta.draftBaseline, [site]: next };
 }
 
 async function removeRecordNow(id: string, quiet = false): Promise<void> {
@@ -2359,7 +2078,7 @@ export async function useOneDriveFile(kind: BookKind): Promise<void> {
     patch({ records: [...state.records], config });
     await persistRecords();
     await persistConfig();
-    requestSync({ backfill: true });
+    requestSync();
   }
   toast("OneDrive 파일을 불러왔습니다");
 }
@@ -2421,14 +2140,19 @@ export function resetFromLists(): Promise<number> {
       toast("리스트가 비어 보여 그대로 둡니다");
       return -1;
     }
+    const awaiting = state.records.filter((r) => r.sync === "saved" && !isRemovedSite(r.site));
+    const reflected = reflectedInList(awaiting, fresh);
+    const held = awaiting.filter((r) => !reflected.has(r.id));
+    const heldIds = new Set(held.map((r) => r.id));
     const keep = state.records.filter((r) => !r.deleted && (r.sync === "local" || r.sync === "pending" || r.sync === "error" || r.sync === "syncing") && !seen.has(r.id));
-    state.records = [...fresh, ...keep];
+    state.records = [...fresh.filter((r) => !heldIds.has(r.id)), ...held, ...keep];
     const report = state.syncReport ? { ...state.syncReport, listChecks: [] } : state.syncReport;
     state.syncReport = report;
     patch({ records: [...state.records], syncReport: report });
     await persistRecords();
     if (report) await kvSet("syncReport", report);
-    toast(`리스트에서 새로 받음 · ${fresh.length}개${keep.length ? ` (저장 안 한 ${keep.length}개는 그대로)` : ""}`);
+    const kept = held.length + keep.length;
+    toast(`리스트에서 새로 받음 · ${fresh.length}개${kept ? ` (아직 리스트에 없는 ${kept}개는 그대로)` : ""}`);
     return fresh.length;
   });
 }
@@ -2493,6 +2217,7 @@ export function retryRecord(id: string): void {
 export function syncLabel(rec: InspectionRecord): string {
   if (rec.sync === "pending") return "대기";
   if (rec.sync === "syncing") return "전송";
+  if (rec.sync === "saved") return `저장됨 · ${BOT_ENTERS_TEXT}`;
   if (rec.sync === "error") {
     const failed = SYNC_FILES.filter((f) => rec.steps?.[f]?.status === "error").map((f) => SYNC_FILE_LABEL[f]);
     return failed.length ? `${failed.join("·")} 실패` : "실패";
@@ -2546,46 +2271,9 @@ export function liveListClient(): { client: GraphClient | null; reason: string }
  */
 export function graphReadOk(): void {
   if (state.config.syncMode !== "graph" || !state.loginNeeded) return;
-  freshTokenNext = true;
   const clientId = resolveClientId(state.config.clientId);
   patch({ loginNeeded: false, account: currentAccount(clientId) ?? state.account });
   if (jobs().length) requestSync();
-}
-
-/**
- * 리스트 탭에서 엑셀 칸을 고친 뒤, 같은 앱 기록들의 그 필드만 맞춘다. 엑셀은 이미 그 값이므로 다시 보내지 않는다(대기 상태 그대로).
- */
-export function applyListCellEdits(edits: { id: string; fields: Partial<InspectionRecord> }[]): Promise<void> {
-  return enqueue(async () => {
-    let changed = false;
-    for (const { id, fields } of edits) {
-      const at = state.records.findIndex((r) => r.id === id && !r.deleted);
-      if (at < 0) continue;
-      const next: Partial<InspectionRecord> = { ...fields };
-      if (next.result !== undefined) next.result = normalizeResult(String(next.result));
-      if (next.point !== undefined) next.point = canonicalPoint(next.point) ?? next.point.trim().toUpperCase();
-      if (next.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(next.date)) delete next.date;
-      state.records[at] = { ...state.records[at], ...next };
-      changed = true;
-    }
-    if (!changed) return;
-    patch({ records: [...state.records] });
-    await persistRecords();
-  });
-}
-
-/**
- * 리스트 탭에서 엑셀 행 순서를 바꾼 뒤: 옮긴 행과 맞는 앱 기록의 excelRow 를 새 행으로, 기기의 엑셀 사본도 같은 순서로.
- * 엑셀로 다시 보내지 않는다.
- */
-export function applyListRowMove(table: Pick<LiveTable, "book" | "sheetName">, lo: number, sources: number[], rows: { id: string; excelRow: number }[]): Promise<void> {
-  return enqueue(async () => {
-    const at = new Map(rows.map((r) => [r.id, r.excelRow]));
-    state.records = state.records.map((rec) => (at.has(rec.id) ? { ...rec, excelRow: at.get(rec.id) } : rec));
-    patch({ records: state.records });
-    await persistRecords();
-    if (mirrorRowMove(table.book, table.sheetName, lo, sources)) scheduleBookSave();
-  });
 }
 
 export type StaffEdit = Pick<DayStaff, "insp1" | "insp2" | "timeStart" | "timeEnd">;
@@ -2636,25 +2324,6 @@ export function setDayStaff(date: string, staff: StaffEdit, recordIds: string[])
     await persistRecords();
     requestSync();
     return carriers.length;
-  });
-}
-
-/**
- * 일지 탭에서 작업일지 날짜 행의 검사자·근무시간·구분을 엑셀에 직접 고친 뒤, 그날 값(dayStaff)을 엑셀에 맞춘다.
- * 엑셀은 이미 그 값이므로 다시 보내지 않는다. 나중에 그날 기록을 보낼 때 옛 값으로 덮지 않게 하려는 것.
- */
-export function adoptIljiDayStaff(date: string, row: StaffEdit & { dayType: string }): Promise<void> {
-  return enqueue(async () => {
-    const prev = state.meta.dayStaff?.[date];
-    const dayType: DayStaff["dayType"] = row.dayType === "평일" || row.dayType === "공휴일" ? row.dayType : prev?.dayType ?? defaultDayType(date);
-    const staff: DayStaff = { dayType, insp1: row.insp1, insp2: row.insp2, timeStart: row.timeStart, timeEnd: row.timeEnd };
-    state.meta = {
-      ...state.meta,
-      ...(date === state.meta.workDate ? staff : {}),
-      dayStaff: { ...(state.meta.dayStaff ?? {}), [date]: staff },
-    };
-    patch({ meta: state.meta });
-    await persistMeta();
   });
 }
 
@@ -2720,7 +2389,7 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
       if (id) yCount.set(id, (yCount.get(id) ?? 0) + 1);
     }
     const inSheet = (r: InspectionRecord) => listBookOf(r) === table.book && listSheetOf(r) === table.sheetName.trim() && !isRemovedSite(r.site);
-    const unsent = (r: InspectionRecord) => r.sync === "local" || r.sync === "syncing" || r.sync === "pending" || r.sync === "error";
+    const unsent = (r: InspectionRecord) => r.sync === "local" || r.sync === "syncing" || r.sync === "pending" || r.sync === "error" || r.sync === "saved";
     const known = state.records.filter((r) => inSheet(r) && !r.deleted && !unsent(r));
     if (!entries.length && known.length >= 3) return none;
 
@@ -2731,6 +2400,11 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
     let removed = 0;
     const records = state.records.map((rec) => rec);
     const keepId = (row: LiveTable["rows"][number]) => text(row, "Y") || `xlsx:${table.sheetName}:${row.row}`;
+    const awaiting = state.records.filter((r) => inSheet(r) && r.sync === "saved");
+    const reflected = reflectedInList(awaiting, entries.map((row) => ({ ...excelRowPatch({} as InspectionRecord, row.cells), id: keepId(row) })));
+    const held = new Set(awaiting.filter((r) => !reflected.has(r.id)).map((r) => r.id));
+    const ownRow = new Set(entries.map(keepId));
+    const settled = new Set(awaiting.filter((r) => reflected.has(r.id) && (r.deleted || !ownRow.has(r.id))).map((r) => r.id));
     for (const row of entries) {
       const id = keepId(row);
       if ((yCount.get(id) ?? 0) > 1) {
@@ -2739,17 +2413,18 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
       }
       used.add(id);
       const rec = byId.get(id);
-      if (rec && (rec.sync === "local" || rec.sync === "syncing" || !inSheet(rec))) continue;
+      if (rec && (rec.sync === "local" || rec.sync === "syncing" || held.has(rec.id) || !inSheet(rec))) continue;
       const fields = excelRowPatch({} as InspectionRecord, row.cells);
       if (rec) {
         const diff = excelRowPatch(rec, row.cells);
         if (rec.excelRow !== row.row) diff.excelRow = row.row;
         if (rec.deleted) Object.assign(diff, { deleted: false });
-        if (!Object.keys(diff).length) continue;
+        const settle = rec.sync === "saved";
+        if (!Object.keys(diff).length && !settle) continue;
         const at = records.indexOf(rec);
         // 날짜·판정·라인이 바뀌면 작업일지·명세서 개소도 리스트대로 다시 계산한다(리스트는 이미 맞으니 다시 쓰지 않음).
         // 대기·실패 카드는 값만 맞추고 단계는 그대로(곧 보낸다).
-        const recount = rec.sync === "synced";
+        const recount = rec.sync === "synced" || settle;
         records[at] = { ...rec, ...diff, ...(recount ? { sync: "synced", syncError: undefined } : {}) };
         changed += 1;
         continue;
@@ -2779,6 +2454,7 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
     // 엑셀에서 지운 줄: 앱에서도 지운다.
     const out: InspectionRecord[] = [];
     for (const rec of records) {
+      if (settled.has(rec.id)) continue;
       if (inSheet(rec) && !rec.deleted && !unsent(rec) && !used.has(rec.id) && rec.result !== "없음") {
         removed += 1;
         out.push({ ...rec, deleted: true, sync: "synced", syncError: undefined });
@@ -2786,7 +2462,7 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
       }
       out.push(rec);
     }
-    if (!changed && !added && !removed) {
+    if (!changed && !added && !removed && !settled.size) {
       recheckSheetWarnings(table);
       return none;
     }
@@ -2797,6 +2473,52 @@ export function pullFromList(table: LiveTable, site: string, quiet = false): Pro
     if (!quiet) toast(pullText({ added, changed, removed }));
     return { added, changed, removed };
   });
+}
+
+interface ListEntry {
+  id: string;
+  date?: string;
+  line?: string;
+  point?: string;
+  result?: string;
+}
+
+function sameEntry(rec: InspectionRecord, row: ListEntry): boolean {
+  return (
+    row.date === rec.date &&
+    (row.line ?? "").trim().toUpperCase() === rec.line.trim().toUpperCase() &&
+    row.point === (canonicalPoint(rec.point) ?? rec.point.trim().toUpperCase()) &&
+    row.result === rec.result
+  );
+}
+
+/**
+ * 봇에 넘긴(saved) 기록 중 리스트에 반영된 것. 반영되면 리스트 값이 이기고, 아니면 리스트 맞추기가 그 카드를 지우거나 덮지 않는다.
+ * 지운 기록: 같은 ID 줄이 리스트에서 없어졌을 때. 같은 ID 줄이 있는 기록: 그 줄 값(날짜·라인·포인트·합부)이 같을 때.
+ * 엑셀 줄이 아닌 새 기록: 날짜·라인·포인트·합부가 같은 줄이 생겼을 때(봇은 Y 를 쓰지 않을 수 있다). 한 줄은 한 기록에만.
+ */
+function reflectedInList(awaiting: InspectionRecord[], rows: ListEntry[]): Set<string> {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const claimed = new Set<ListEntry>();
+  const out = new Set<string>();
+  for (const rec of awaiting) {
+    const own = byId.get(rec.id);
+    if (rec.deleted) {
+      if (!own) out.add(rec.id);
+      continue;
+    }
+    if (own) {
+      if (sameEntry(rec, own)) out.add(rec.id);
+      claimed.add(own);
+      continue;
+    }
+    if (rec.src === "xlsx") continue;
+    const hit = rows.find((row) => !claimed.has(row) && sameEntry(rec, row));
+    if (!hit) continue;
+    claimed.add(hit);
+    out.add(rec.id);
+  }
+  return out;
 }
 
 function pullText(c: PullCounts): string {

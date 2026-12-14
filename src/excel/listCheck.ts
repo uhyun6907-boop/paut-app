@@ -56,7 +56,7 @@ export function checkListRows(
     const lk = lineKey(line);
     // 아직 리스트에 안 쓴 기록(대기·실패)은 세지 않는다: 리스트에서 읽어 온 줄 + 리스트 단계가 끝난 앱 기록만.
     const unsent = (r: InspectionRecord) =>
-      r.src === "user" && (r.sync === "pending" || r.sync === "error" || r.sync === "syncing") && r.steps?.list?.status !== "done" && !written.has(r.id);
+      r.src === "user" && (r.sync === "pending" || r.sync === "error" || r.sync === "syncing" || r.sync === "saved") && r.steps?.list?.status !== "done" && !written.has(r.id);
     const inBook = (r: InspectionRecord) => !unsent(r);
     const app = sheetRecs.filter((r) => !r.deleted && r.result !== "없음" && inBook(r) && r.date === date && lineKey(r.line) === lk).length;
     const inList = rows.filter((x) => serialOf(x.date) === serial && lineKey(x.line) === lk);
@@ -76,11 +76,5 @@ export function checkListRows(
     issues.push({ key, text: head + tail });
   }
   return { checked, issues };
-}
-
-/** 지난 점검 결과에 이번 결과를 합친다: 이번에 다시 본 키는 새 결과로, 안 본 키는 그대로 남긴다. */
-export function mergeListChecks(prev: ListCheckIssue[] | undefined, checked: string[] | undefined, next: ListCheckIssue[] | undefined): ListCheckIssue[] {
-  const seen = new Set(checked ?? []);
-  return [...(prev ?? []).filter((c) => !seen.has(c.key)), ...(next ?? [])];
 }
 

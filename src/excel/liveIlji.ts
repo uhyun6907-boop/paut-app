@@ -1,10 +1,9 @@
-import { excelSerialToISO, excelTimeToHHMM, hhmmToExcelTime, isoToExcelSerial } from "../domain/dates";
+import { excelSerialToISO, excelTimeToHHMM } from "../domain/dates";
 import { mentionsRemovedSite } from "../domain/mapping";
 import type { AppConfig, DriveFile } from "../domain/types";
 import { DriveFileMissing, type GraphCell, type GraphClient } from "../sync/graph";
 import { fileOf } from "./engine";
 import { detectPairs, detectStaffColumns, findIljiSheet, type IljiPair } from "./iljiBook";
-import { LiveConflictError } from "./liveList";
 import { columnIndex, columnLetter, readSheet, unzipXlsx, type XCell, type ZipFiles } from "./ooxml";
 
 export const ILJI_HEAD_ROWS = [4, 5] as const;
@@ -12,13 +11,6 @@ export const ILJI_FIRST_ROW = 6;
 
 export type IljiKind = "seq" | "date" | "dayType" | "dia" | "count" | "time" | "text";
 export type IljiLock = "seq" | "formula" | "merged" | "excluded";
-
-export const LOCK_TEXT: Record<IljiLock, string> = {
-  seq: "순번(A)은 고치지 않습니다.",
-  formula: "수식 칸은 고치지 않습니다.",
-  merged: "병합된 칸입니다. 병합의 첫 칸을 고치세요.",
-  excluded: "제외된 현장(지성 브레인·드림 택지·드림 화양·브레인대지 인입) 칸은 고치지 않습니다.",
-};
 
 export interface IljiCell {
   address: string;
@@ -182,82 +174,6 @@ export function iljiText(cell: Pick<IljiCell, "kind" | "value">): string {
   }
   if (cell.kind === "time" && typeof v === "number" && v >= 0 && v < 2) return excelTimeToHHMM(v);
   return String(v);
-}
-
-export function iljiInput(cell: Pick<IljiCell, "kind" | "value">): string {
-  if (cell.kind === "date") return serialDate(cell.value) || String(cell.value ?? "");
-  return iljiText(cell);
-}
-
-function roundTime(n: number): number {
-  return Math.round(n * 1e10) / 1e10;
-}
-
-/**
- * 입력 글자 → 엑셀에 쓸 값. 날짜는 일련번호, 시간은 하루 비율(자정을 넘긴 칸은 그 날짜 차이를 지킨다),
- * 개소는 숫자. '=' '+' '-' 로 시작하는 글자는 수식이 되지 않게 ' 를 붙인다.
- */
-export function iljiValue(cell: Pick<IljiCell, "kind" | "value" | "address">, text: string): GraphCell {
-  const t = text.trim();
-  if (!t) return "";
-  if (cell.kind === "date") {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) throw new Error(`${cell.address}: 날짜는 2026-11-03 처럼 고르세요.`);
-    return isoToExcelSerial(t);
-  }
-  if (cell.kind === "time") {
-    if (!/^\d{1,2}:\d{2}$/.test(t)) throw new Error(`${cell.address}: 시간은 09:00 처럼 고르세요.`);
-    const day = typeof cell.value === "number" && cell.value >= 1 ? Math.floor(cell.value) : 0;
-    return roundTime(day + hhmmToExcelTime(t));
-  }
-  if (/^-?\d+(\.\d+)?$/.test(t) && (cell.kind === "count" || typeof cell.value === "number")) return Number(t);
-  return /^[=+-]/.test(t) ? `'${t}` : t;
-}
-
-export function sameIlji(a: GraphCell | undefined, b: GraphCell | undefined): boolean {
-  const norm = (x: GraphCell | undefined) => (x === null || x === undefined ? "" : typeof x === "string" && x.startsWith("'") ? x.slice(1) : String(x).trim());
-  const x = norm(a);
-  const y = norm(b);
-  if (x !== "" && y !== "" && Number.isFinite(Number(x)) && Number.isFinite(Number(y))) return Math.abs(Number(x) - Number(y)) < 1e-7;
-  return x === y;
-}
-
-export interface IljiEditPlan {
-  cell: IljiCell;
-  value: GraphCell;
-  before: string;
-  after: string;
-}
-
-/** 고칠 수 있는지·쓸 값·확인 문구에 넣을 전/후 글자. 고칠 수 없거나 바뀐 게 없으면 이유를 던진다. */
-export function planIljiEdit(_table: IljiTable, cell: IljiCell, text: string): IljiEditPlan {
-  if (cell.lock) throw new Error(`${cell.address}: ${LOCK_TEXT[cell.lock]}`);
-  const value = iljiValue(cell, text);
-  if (sameIlji(value, cell.value)) throw new Error(`${cell.address}: 바뀐 값이 없습니다.`);
-  // 같은 날짜 행이 둘이어도 된다: 같은 날 따로 저장한(다른 사람·다른 현장) 줄은 각자 날짜·순번이 있는 줄(실제 11/25 527·528행).
-  const shown = (v: GraphCell) => iljiText({ kind: cell.kind, value: typeof v === "string" && v.startsWith("'") ? v.slice(1) : v }) || "빈 칸";
-  return { cell, value, before: shown(cell.value), after: shown(value) };
-}
-
-/**
- * 칸 하나를 쓴다: 통합 문서 세션을 열고 → 그 칸을 다시 읽어 불러온 값과 같은지 확인(다르면 LiveConflictError, 쓰지 않음) →
- * 쓰고 → 다시 읽어 확인한다. 저장된 항목 ID 가 404 면 이름으로 찾는다(돌려주는 file 을 설정에 남긴다).
- */
-export async function writeIljiCell(client: GraphClient, table: IljiTable, plan: IljiEditPlan): Promise<{ value: GraphCell; file: DriveFile }> {
-  const { cell, value } = plan;
-  const opened = await client.withFile(table.file, (id) => client.openWorkbook(id));
-  const wb = opened.value;
-  try {
-    const ws = await wb.sheet(table.sheetName);
-    if (!ws) throw new Error(`작업일지 시트(${table.sheetName.trim()})를 OneDrive 에서 찾지 못했습니다.`);
-    const now = (await wb.readValues(ws.id, cell.address))[0]?.[0] ?? "";
-    if (!sameIlji(now, cell.value)) throw new LiveConflictError(now, cell.address);
-    await wb.writeFormulas(ws.id, cell.address, [[value]]);
-    const after = (await wb.readValues(ws.id, cell.address))[0]?.[0] ?? "";
-    if (!sameIlji(after, value)) throw new Error(`${cell.address} 에 썼지만 다시 읽은 값이 다릅니다(${after === "" ? "빈 칸" : String(after)}). 새로 불러와 확인하세요.`);
-    return { value: after, file: opened.file };
-  } finally {
-    await wb.close();
-  }
 }
 
 /** 날짜 행의 검사자·근무시간(P·Q·S·T)과 구분(C). 앱의 그날 값(dayStaff)을 엑셀에 맞출 때 쓴다. */

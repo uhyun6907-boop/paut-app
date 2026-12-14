@@ -91,49 +91,6 @@ describe("실제 12/1: 합정 조우현 12~17시, 아전 조우현·이연행 19
   });
 });
 
-describe("동기화(가짜 OneDrive): 12/1 아전을 조우현·이연행으로 다시 보내면 OneDrive 작업일지에도 줄을 끼운다", () => {
-  it("엑셀에 행 넣기 요청 뒤 값만 쓰고, 12/2 줄은 한 칸 아래로 그대로", async () => {
-    const { realDrive, graphConfig, meta, rec, ILJI_ID } = await import("../test/realBooks");
-    const { GraphClient, graphRetry } = await import("../sync/graph");
-    const { syncGraph } = await import("./engine");
-    const { PASS } = await import("../domain/types");
-    graphRetry.baseMs = 0;
-    graphRetry.maxWaitMs = 0;
-    const d = realDrive();
-    const client = new GraphClient({ fetchImpl: d.fetch, sleep: async () => undefined, getToken: async () => d.validToken });
-    const hj = [rec("S01", PASS, { date: "2026-12-01", line: "HJ-M-006-350A" })];
-    const aj = ["S01", "S02"].map((p) => rec(p, PASS, { site: "아전 군포 PA", sheetName: "아전 군포 PA", line: "GP-003-750A", diameter: "750A", date: "2026-12-01", steps: { list: { status: "done" }, statement: { status: "done" } } }));
-    const mj = [rec("S01", PASS, { site: "지성 마전 PA", sheetName: "지성 마전 PA", line: "MJDH-D-D-P-58-003-200A", diameter: "200A", date: "2026-12-02", steps: { list: { status: "done" }, statement: { status: "done" } } })];
-    const all = [...hj, ...aj, ...mj];
-    const me = { dayType: "평일" as const, insp1: "조우현", insp2: "", timeStart: "12:00", timeEnd: "17:00" };
-    // 예전 판: 12/1 은 한 줄(조우현), 12/2 는 그 아래
-    await syncGraph({ client, jobs: all, all, config: graphConfig(), meta: meta({ dayStaff: { "2026-12-01": me, "2026-12-02": { ...me, insp1: "이연행", timeStart: "09:00", timeEnd: "18:00" } } }), sleep: async () => undefined });
-    const files = d.files(ILJI_ID);
-    const { cells: c0 } = readSheet(files, findIljiSheet(files));
-    const { isoToExcelSerial } = await import("../domain/dates");
-    const r1 = [...c0.values()].find((c) => c.col === "B" && c.v === String(isoToExcelSerial("2026-12-01")))!.row;
-    expect(cellText(c0, "J", r1)).toBe("350A");
-    // 아전 12/1 을 조우현·이연행 19:30~05:00 로 고쳐 다시 보냄
-    for (const r of aj) r.steps = { list: { status: "done" }, statement: { status: "done" } };
-    const m2 = meta({
-      dayStaff: { "2026-12-01": me },
-      siteStaff: { "2026-12-01|아전 군포 PA": { ...me, insp2: "이연행", timeStart: "19:30", timeEnd: "05:00" } },
-    });
-    d.log.length = 0;
-    await syncGraph({ client, jobs: aj, all, config: graphConfig(), meta: m2, sleep: async () => undefined });
-    expect(d.log.some((e) => e.method === "POST" && e.path.includes("/insert"))).toBe(true);
-    const { cells } = readSheet(files, findIljiSheet(files));
-    expect(cellText(cells, "J", r1)).toBe("350A");
-    expect(cellText(cells, "L", r1)).toBe("");
-    expect(cellText(cells, "P", r1)).toBe("조우현");
-    expect(cellText(cells, "L", r1 + 1)).toBe("750A");
-    expect(cellText(cells, "M", r1 + 1)).toBe("2");
-    expect(cellText(cells, "P", r1 + 1)).toBe("조우현");
-    expect(cellText(cells, "Q", r1 + 1)).toBe("이연행");
-    expect(readIljiDay(files, "2026-12-02", "지성 마전")).toEqual([{ diameter: "200A", count: 1 }]);
-  });
-});
-
 describe("저장을 따로 하면 다른 줄(사람이 같아도)", () => {
   it("합정·마전을 따로 저장 → 두 줄(둘 다 날짜·구분 있음), 같이 저장 → 한 줄", () => {
     const files = unzipXlsx(fixture("real-worklog.xlsx"));

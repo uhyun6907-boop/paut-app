@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { buildBill, countByDiameter, iljiDiameterLabel, passingRecords, recordsForDay, recordsForMonth, won } from "../domain/billing";
 import { isRemovedSite, mappingFor } from "../domain/mapping";
 import { PASS } from "../domain/types";
-import { downloadBook, hasListBook, reimportLocal, requeueToday, useSession } from "../store/session";
+import { BOT_ENTERS_TEXT, downloadBook, hasListBook, reimportLocal, requeueToday, useSession } from "../store/session";
 import { listBookOf } from "../excel/listBook";
 import { LIST_BOOK_LABEL } from "../domain/types";
 
@@ -34,16 +34,18 @@ export function ExcelScreen({ part = "all" }: { part?: "all" | "log" | "bill" })
       {part === "all" && <p className="nav-hint">불합격은 검사리스트에만 포함. 작업일지·거래명세서 개소는 합격만 (포인트 1 = 개소 1). 하위 번호도 합격이면 1개소입니다.</p>}
       {part === "all" && (<>
       <div className="card">
-        <div className="title">{session.config.syncMode === "graph" ? "OneDrive 동기화" : "데모 · 이 브라우저"}</div>
+        <div className="title">{session.config.syncMode === "graph" ? `OneDrive · ${BOT_ENTERS_TEXT}` : "데모 · 이 브라우저"}</div>
         <div className="v">{session.syncing ? "반영하는 중…" : pending ? `대기 ${pending}건` : "저장 대기 없음"}</div>
         <p className="nav-hint">
           {session.config.syncMode === "graph"
-            ? "네 파일(검사리스트 평택·군포마전, 작업일지, 거래명세서) 모두 Graph 통합 문서 API로 바뀐 칸만 씁니다(파일 전체를 덮어쓰지 않음). 파일마다 따로 성공·실패하며, 실패한 파일만 다시 보냅니다. 거래명세서 새 달 시트는 만들지 않습니다. 시트가 없으면 위에 '11월 거래명세서 시트를 만들어주세요 (지성 마전 26.11)'처럼 만들 시트 이름을 알려 주고 기록은 대기합니다. PC 엑셀에서 그 이름으로 시트를 만들면 다음 동기화 때 자동으로 채웁니다."
+            ? "앱은 엑셀(검사리스트·작업일지·거래명세서)에 쓰지 않습니다. 저장한 입력은 봇이 엑셀에 넣고, 앱은 리스트를 읽어 카드를 맞춥니다."
             : "로그인 없이 첨부된 통합 문서를 이 브라우저에서 고칩니다. 아래 버튼으로 xlsx를 받을 수 있습니다."}
         </p>
-        <button className="btn block" type="button" onClick={() => requeueToday()}>
-          오늘 기록을 엑셀에 다시 쓰기
-        </button>
+        {session.config.syncMode !== "graph" && (
+          <button className="btn block" type="button" onClick={() => requeueToday()}>
+            오늘 기록을 엑셀에 다시 쓰기
+          </button>
+        )}
       </div>
 
       <div className="card">

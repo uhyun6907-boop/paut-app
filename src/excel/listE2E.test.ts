@@ -9,14 +9,11 @@ import { isoToExcelSerial } from "../domain/dates";
 import { comparePointLabel } from "../domain/point";
 import type { InspectionRecord, ListBookKind } from "../domain/types";
 import { FAIL, PASS } from "../domain/types";
-import { GraphClient, graphRetry } from "../sync/graph";
-import { isFormatRequest, type FakeDrive } from "../test/fakeGraph";
-import { LIST_GM_ID, LIST_ID, STMT_ID, ILJI_ID, fixture, graphConfig, meta, realDrive, realGmRecords, realListRecords, rec } from "../test/realBooks";
-import { bootstrapFromSamples, exportBook, restoreStatementOwnership, syncGraph, syncPendingDemo } from "./engine";
-import { readIljiDay } from "./iljiBook";
+import { graphRetry } from "../sync/graph";
+import { fixture, graphConfig, meta, realGmRecords, realListRecords, rec } from "../test/realBooks";
+import { bootstrapFromSamples, exportBook, restoreStatementOwnership, syncPendingDemo } from "./engine";
 import { listBookOf, parseListWorkbook } from "./listBook";
 import { readSheet, unzipXlsx, workbookSheets, xmlText, type ZipFiles } from "./ooxml";
-import { readPautRows } from "./statementBook";
 
 beforeAll(() => {
   graphRetry.baseMs = 0;
@@ -24,14 +21,6 @@ beforeAll(() => {
 });
 
 beforeEach(() => restoreStatementOwnership({}));
-
-function client(drive: FakeDrive): GraphClient {
-  return new GraphClient({ fetchImpl: drive.fetch, sleep: async () => undefined, getToken: async () => drive.validToken });
-}
-
-function sync(drive: FakeDrive, jobs: InspectionRecord[], all: InspectionRecord[]) {
-  return syncGraph({ client: client(drive), jobs, all, config: graphConfig(), meta: meta(), sleep: async () => undefined });
-}
 
 const HJ5 = "HJ-M-005-350A";
 const HJ6 = "HJ-M-006-350A";
@@ -212,83 +201,6 @@ function snapshotBefore(): Record<ListBookKind, InspectionRecord[]> {
     listGm: appRows(unzipXlsx(fixture("real-list-gunpo-majeon.xlsx")), "listGm"),
   };
 }
-
-describe("검사리스트 끝까지(OneDrive·Graph): 실제 두 리스트", () => {
-  it("섞인 묶음: 빠짐·중복 없이 맞는 파일·시트에, 날짜→라인→포인트 순, 맞는 열로. 다시 보내도 행이 늘지 않는다", async () => {
-    const drive = realDrive();
-    const before = snapshotBefore();
-    const { jobs, hjS29F, gpS08F, mjR04F } = mixedBatch();
-    const all = [...realListRecords(), ...realGmRecords(), ...jobs];
-    const out = await sync(drive, jobs, all);
-
-    expect(out.report.lists).toMatchObject({ list: { status: "ok", count: 6 }, listGm: { status: "ok", count: 9 } });
-    for (const r of jobs) expect(out.steps.get(r.id)?.list?.status).toBe("done");
-    expectListsExact({ list: drive.files(LIST_ID), listGm: drive.files(LIST_GM_ID) }, jobs, before);
-    // 엑셀 행 번호를 기록에도 남긴다(다음에 같은 행을 고치는 데 씀)
-    expect(hjS29F.excelRow).toBe(441);
-    expect(gpS08F.excelRow).toBe(135);
-    expect(mjR04F.excelRow).toBe(316);
-
-    // 불합격: 리스트에는 있고, 작업일지·거래명세서에는 세지 않는다
-    const sum = (g: { count: number }[] | null) => (g ?? []).reduce((n, x) => n + x.count, 0);
-    const ilji = drive.files(ILJI_ID);
-    expect(sum(readIljiDay(ilji, "2026-11-12", "드림 합정주공"))).toBe(4); // S28 S29(재검 합격) R28 S02 (S29 불합격 제외)
-    expect(sum(readIljiDay(ilji, "2026-11-12", "지성 군포"))).toBe(3); // S07 S08(재검 합격) R07
-    expect(sum(readIljiDay(ilji, "2026-11-12", "지성 마전"))).toBe(2); // S01 S04 (R04 불합격 제외)
-    const hjNov = readPautRows(drive.files(STMT_ID), "드림합정26.11").find((r) => r.date === "2026-11-12");
-    expect(hjNov?.count).toBe(4);
-    const gpNov = readPautRows(drive.files(STMT_ID), "지성군포 2611").find((r) => r.date === "2026-11-12");
-    expect(gpNov?.count).toBe(3);
-
-    // 리스트 쓰기는 행 하나씩 A:Y 범위, 통합 문서 세션 안. 파일 업로드(PUT) 없음.
-    const listPatches = drive.requests((e) => (e.item === LIST_ID || e.item === LIST_GM_ID) && e.method === "PATCH" && !isFormatRequest(e));
-    expect(listPatches).toHaveLength(jobs.length);
-    expect(listPatches.every((e) => !!e.session && /range\(address='A\d+:Y\d+'\)/.test(e.path))).toBe(true);
-    expect(JSON.stringify(listPatches.map((e) => e.body))).not.toContain("앱");
-    expect(drive.requests((e) => e.method === "PUT")).toHaveLength(0);
-
-    // 두 번째 동기화(같은 기록을 다시 보냄, 예: 응답을 못 받아 다시 시도) → Y 앱 ID 로 같은 행을 고친다. 행이 늘지 않는다.
-    for (const r of jobs) {
-      r.steps = undefined;
-      r.excelRow = undefined;
-    }
-    await sync(drive, jobs, all);
-    expectListsExact({ list: drive.files(LIST_ID), listGm: drive.files(LIST_GM_ID) }, jobs, before);
-
-    // 다음 날 묶음: 마지막 행 아래에 이어 붙고, 앞 묶음은 그대로
-    const next = [gp("S11", PASS, "2026-11-14"), gp("S10", PASS, "2026-11-14"), hj("S03", PASS, "2026-11-14", HJ6), mj("S06", FAIL, "2026-11-14")];
-    const all2 = [...all, ...next];
-    await sync(drive, next, all2);
-    const gm = drive.files(LIST_GM_ID);
-    const py = drive.files(LIST_ID);
-    expect([139, 140].map((r) => cellOf(gm, "지성 군포 PA", `G${r}`).v)).toEqual(["S10", "S11"]);
-    expect(cellOf(gm, "지성 마전 PA", "G317").v).toBe("S06");
-    expect(cellOf(gm, "지성 마전 PA", "P317").v).toBe(FAIL);
-    expect(cellOf(py, " 드림 합정주공", "G446").v).toBe("S03");
-    expect(lastLineRow(gm, "지성 군포 PA")).toBe(140);
-    expect(lastLineRow(py, " 드림 합정주공")).toBe(446);
-    const ids = [...appRows(gm, "listGm"), ...appRows(py, "list")].map((r) => r.id);
-    expect(new Set(ids).size).toBe(ids.length);
-    for (const r of [...jobs, ...next]) expect(ids.filter((id) => id === r.id)).toHaveLength(1);
-  });
-
-  it("이미 리스트에 있는 앱 행(11/11 S27, Y=앱 ID)을 다시 보내면 그 자리(439)를 고친다. 새 행이 생기지 않는다", async () => {
-    const drive = realDrive();
-    const existing = realListRecords().find((r) => r.src === "user" && r.excelRow === 439)!;
-    expect(existing.point).toBe("S27");
-    existing.steps = undefined;
-    existing.sync = "pending";
-    existing.src = "user";
-    const fresh = hj("S28", PASS, "2026-11-12");
-    const all = [...realListRecords().filter((r) => r.id !== existing.id), existing, fresh];
-    await sync(drive, [existing, fresh], all);
-    const py = drive.files(LIST_ID);
-    expect(cellOf(py, " 드림 합정주공", "Y439").v).toBe(existing.id);
-    expect(cellOf(py, " 드림 합정주공", "G440").v).toBe("S28");
-    expect(lastLineRow(py, " 드림 합정주공")).toBe(440);
-    expect(appRows(py, "list").filter((r) => r.id === existing.id)).toHaveLength(1);
-  });
-});
 
 describe("검사리스트 끝까지(데모·이 기기 사본): 같은 규칙", () => {
   it("섞인 묶음을 이 기기 사본에 써도 행 번호·순서·열이 OneDrive 와 같다. 다시 써도 행이 늘지 않는다", () => {
