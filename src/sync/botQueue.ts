@@ -1,7 +1,7 @@
 /**
  * 저장한 입력을 워커로 보낸다. 워커 주소나 기기 열쇠가 없으면 조용히 넘긴다(엑셀에는 쓰지 않음).
  */
-import type { InspectionRecord } from "../domain/types";
+import type { DayStaff, InspectionRecord } from "../domain/types";
 import { backendEnabled, backendUrl, deviceToken } from "./backend";
 
 /** worker 의 POST /api/entries 는 한 번에 100개까지만 받는다. */
@@ -19,9 +19,15 @@ export interface BotEntry {
   material: string;
   ts: number;
   deleted: boolean;
+  dayType: string;
+  insp1: string;
+  insp2: string;
+  timeStart: string;
+  timeEnd: string;
+  group?: number;
 }
 
-export function entryPayload(rec: InspectionRecord): BotEntry {
+export function entryPayload(rec: InspectionRecord, staff: DayStaff | undefined): BotEntry {
   return {
     id: rec.id,
     site: rec.site,
@@ -34,18 +40,24 @@ export function entryPayload(rec: InspectionRecord): BotEntry {
     material: rec.material,
     ts: rec.ts,
     deleted: !!rec.deleted,
+    dayType: staff?.dayType ?? "",
+    insp1: staff?.insp1 ?? "",
+    insp2: staff?.insp2 ?? "",
+    timeStart: staff?.timeStart ?? "",
+    timeEnd: staff?.timeEnd ?? "",
+    group: staff?.group,
   };
 }
 
-export async function queueBotEntries(recs: InspectionRecord[]): Promise<void> {
-  if (!recs.length || !backendEnabled()) return;
+export async function queueBotEntries(entries: BotEntry[]): Promise<void> {
+  if (!entries.length || !backendEnabled()) return;
   const device = deviceToken();
   if (!device) return;
-  for (let at = 0; at < recs.length; at += WORKER_BATCH) {
+  for (let at = 0; at < entries.length; at += WORKER_BATCH) {
     await fetch(`${backendUrl()}/api/entries`, {
       method: "POST",
       headers: { authorization: `Bearer ${device}`, "content-type": "application/json" },
-      body: JSON.stringify({ entries: recs.slice(at, at + WORKER_BATCH).map(entryPayload) }),
+      body: JSON.stringify({ entries: entries.slice(at, at + WORKER_BATCH) }),
     }).catch(() => undefined);
   }
 }

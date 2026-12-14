@@ -29,7 +29,7 @@ import {
   type StatementOwnership,
 } from "../excel/engine";
 import { backendEnabled } from "../sync/backend";
-import { queueBotEntries } from "../sync/botQueue";
+import { entryPayload, queueBotEntries } from "../sync/botQueue";
 import { accessToken, completeRedirect, currentAccount, loginRedirect, logoutRedirect, resolveClientId } from "../sync/msal";
 import { downloadItem, GraphClient } from "../sync/graph";
 import { getAuthState, onAuthChange, type AuthState } from "../sync/authState";
@@ -489,6 +489,7 @@ async function handOverToBot(): Promise<void> {
   const handed = jobs();
   if (handed.length) {
     const toBot = handed.filter((r) => r.steps?.list?.status !== "done");
+    const staffResend = handed.filter((r) => !toBot.includes(r) && !r.deleted);
     for (const rec of handed) {
       rec.sync = toBot.includes(rec) ? "saved" : "synced";
       rec.syncError = undefined;
@@ -496,7 +497,7 @@ async function handOverToBot(): Promise<void> {
     state.records = state.records.filter((r) => !(r.deleted && r.sync === "synced"));
     patch({ records: [...state.records] });
     await persistRecords();
-    void queueBotEntries(toBot);
+    void queueBotEntries([...toBot, ...staffResend].map((rec) => entryPayload(rec, savedStaff(state.meta, rec.date, rec.site))));
   }
   if (state.loginNeeded) return;
   const { client } = liveListClient();

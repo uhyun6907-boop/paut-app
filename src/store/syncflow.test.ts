@@ -90,7 +90,7 @@ vi.stubGlobal("localStorage", {
   removeItem: (key: string) => void bag.delete(key),
 });
 const BOT_URL = "https://paut-api.test";
-const botPosts: { auth: string | null; entries: { id: string; point: string; deleted: boolean }[] }[] = [];
+const botPosts: { auth: string | null; entries: ({ id: string; point: string; deleted: boolean } & Record<string, unknown>)[] }[] = [];
 vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
   if (String(input).startsWith(BOT_URL)) {
     expect(String(input)).toBe(`${BOT_URL}/api/entries`);
@@ -526,6 +526,72 @@ describe("앱은 엑셀에 쓰지 않는다: 저장은 이 기기 + 봇(paut-api
     const again = await startApp();
     expect(again.getState().records.find((r) => r.id === s31.id)?.sync).toBe("saved");
     expect(botPosts).toHaveLength(2);
+    expect(drive.requests((e) => e.method !== "GET")).toEqual([]);
+  });
+
+  it("봇에 보내는 기록에 그날 그 현장의 검사자·근무시간이 실린다(현장 값 먼저, 없으면 그날 값, 없으면 빈 칸)", async () => {
+    bag.set("paut-api-url", BOT_URL);
+    bag.set("paut-device-token", "device-1");
+    const here = rec("S28", PASS);
+    const otherSite = rec("S29", PASS, { site: "다른 현장" });
+    const noStaff = rec("S30", PASS, { date: "2026-11-10" });
+    const dayValue = { dayType: "평일" as const, insp1: "조우현", insp2: "심명보", timeStart: "09:00", timeEnd: "15:30" };
+    const siteValue = { dayType: "공휴일" as const, insp1: "이연행", insp2: "", timeStart: "07:30", timeEnd: "16:00", group: 7 };
+    seed([...realListRecords(), here, otherSite, noStaff], { dayStaff: { "2026-11-12": dayValue }, siteStaff: { "2026-11-12|드림 합정주공": siteValue } });
+    onDay(2026, 11, 12);
+
+    await startApp();
+    const sent = new Map(botPosts.flatMap((p) => p.entries).map((e) => [e.id, e]));
+    expect(sent.get(here.id)).toMatchObject({ point: "S28", ...siteValue });
+    expect(sent.get(otherSite.id)).toMatchObject({ point: "S29", ...dayValue });
+    expect(sent.get(noStaff.id)).toMatchObject({ point: "S30", dayType: "", insp1: "", insp2: "", timeStart: "", timeEnd: "" });
+  });
+
+  it("리스트 탭에서 검사자·시간만 고쳐도 그날 기록을 새 값으로 봇에 다시 보내고, 기록 상태·리스트는 그대로", async () => {
+    bag.set("paut-api-url", BOT_URL);
+    bag.set("paut-device-token", "device-1");
+    seed(realListRecords(), { workDate: "2026-11-12" });
+    onDay(2026, 11, 12);
+    const s = await startApp();
+    const before = structuredClone(s.getState().records);
+    const day = before.filter((r) => r.date === "2026-11-11" && r.site === "드림 합정주공" && !r.deleted && r.result !== "없음");
+    expect(day.length).toBeGreaterThan(0);
+    botPosts.length = 0;
+
+    const staff = { insp1: "김정환", insp2: "", timeStart: "08:00", timeEnd: "17:00" };
+    expect(await s.setDayStaff("2026-11-11", staff, day.map((r) => r.id))).toBe(day.length);
+    await s.syncIdle();
+
+    expect(botPosts).toHaveLength(1);
+    expect(botPosts[0].entries.map((e) => e.id).sort()).toEqual(day.map((r) => r.id).sort());
+    for (const e of botPosts[0].entries) expect(e).toMatchObject({ ...staff, deleted: false });
+    const after = s.getState().records;
+    expect(after.map((r) => [r.id, r.sync, r.date, r.point, r.result])).toEqual(before.map((r) => [r.id, r.sync, r.date, r.point, r.result]));
+    expect(drive.requests((e) => e.method !== "GET")).toEqual([]);
+  });
+
+  it("저장 버튼: 검사자·시간만 바꾼 저장도 리스트에 들어간 그날 기록을 새 값으로 다시 보낸다(상태는 synced 그대로)", async () => {
+    bag.set("paut-api-url", BOT_URL);
+    bag.set("paut-device-token", "device-1");
+    const done = { status: "done" as const, at: 1 };
+    const listed = realListRecords().map((r) => (r.src === "user" ? { ...r, steps: { list: done, ilji: done, statement: done } } : r));
+    const oldStaff = { dayType: "평일" as const, insp1: "조우현", insp2: "심명보", timeStart: "09:00", timeEnd: "15:30" };
+    seed(listed, { workDate: "2026-11-11", ...oldStaff, dayStaff: { "2026-11-11": oldStaff }, siteStaff: { "2026-11-11|드림 합정주공": { ...oldStaff, group: 1 } } });
+    onDay(2026, 11, 11);
+    const s = await startApp();
+    const appRows = s.getState().records.filter((r) => r.src === "user" && r.date === "2026-11-11" && !r.deleted && r.result !== "없음");
+    expect(appRows.length).toBeGreaterThan(0);
+    botPosts.length = 0;
+
+    await s.updateMeta({ insp1: "이연행", timeEnd: "18:00" });
+    await s.commitDay();
+    await s.syncIdle();
+
+    const sent = new Map(botPosts.flatMap((p) => p.entries).map((e) => [e.id, e]));
+    for (const r of appRows) {
+      expect(sent.get(r.id)).toMatchObject({ insp1: "이연행", insp2: "심명보", timeStart: "09:00", timeEnd: "18:00", dayType: "평일", group: 1 });
+      expect(s.getState().records.find((x) => x.id === r.id)?.sync).toBe("synced");
+    }
     expect(drive.requests((e) => e.method !== "GET")).toEqual([]);
   });
 
