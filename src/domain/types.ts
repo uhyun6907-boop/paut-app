@@ -15,10 +15,10 @@ export const SYNC_FILE_LABEL: Record<SyncFile, string> = {
 };
 
 /**
- * 검사리스트 통합 문서. 현장(시트)마다 들어갈 리스트 파일이 정해져 있다.
- * - list: 평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx
- * - listGm: PAUT NDT 리스트(군포, 마전).xlsx (드라이브 루트)
- * 기록의 steps.list 는 "자기 리스트 파일에 반영됨"을 뜻한다(어느 파일인지는 listBookOf).
+ * 검사리스트 묶음. 둘 다 기본으로 '02_NDT 리스트/PAUT NDT 리스트.xlsx' 한 파일(LIST_MERGED_FILE)의 시트들이다.
+ * - list: 평택 현장 시트(택지·브레인·합정주공·화양)
+ * - listGm: 군포·마전 PA 시트(LIST_GM_SHEETS)
+ * 기록의 steps.list 는 "자기 리스트에 반영됨"을 뜻한다(어느 쪽인지는 listBookOf).
  */
 export type ListBookKind = "list" | "listGm";
 
@@ -29,19 +29,26 @@ export const LIST_BOOK_LABEL: Record<ListBookKind, string> = {
   listGm: "검사리스트(군포·마전)",
 };
 
-/** 군포·마전 리스트(OneDrive 드라이브 루트). 설정에서 다른 파일을 고르면 그 값이 우선. */
 /** 아전 거래명세서(01, .xlsx). 아전 군포 PA 의 명세서는 이 파일에 쓴다. 설정에서 .xlsx 를 고르지 않았으면 이 파일. */
 export const STATEMENT_AJ_FILE = {
   id: "73DF94A06E5230E0!sae0729551b7b46248f894aa660cba409",
   name: "01_PAUT 거래명세서 (아전).xlsx",
 } as const;
 
-export const LIST_GM_FILE = {
-  id: "73DF94A06E5230E0!sb824baa8e2754d6b9cf87409b76546b5",
-  name: "PAUT NDT 리스트(군포, 마전).xlsx",
+/**
+ * 평택·군포 리스트를 합친 파일(OneDrive '02_NDT 리스트' 폴더). 예전 두 파일
+ * '평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx'·'PAUT NDT 리스트(군포, 마전).xlsx' 를 대신한다.
+ * 설정에서 다른 파일을 고르면 그 값이 우선.
+ */
+export const LIST_MERGED_FILE = {
+  id: "73DF94A06E5230E0!s9a29450994984c97baafa28f1ea77efb",
+  name: "PAUT NDT 리스트.xlsx",
 } as const;
 
-/** 군포·마전 리스트 파일의 PA 시트. 파일을 아직 받지 않았어도 이 시트의 기록은 그 파일로 보낸다. */
+/** 군포·마전 PA 시트를 읽는 기본 파일 = 합본. */
+export const LIST_GM_FILE = LIST_MERGED_FILE;
+
+/** 군포·마전 PA 시트(listGm 쪽). 합본에는 '지성 마전 PA' 가 없지만 끝난 현장이라 매핑은 남긴다. */
 export const LIST_GM_SHEETS: readonly string[] = ["지성 군포 PA", "아전 군포 PA", "지성 마전 PA"];
 
 /** 기록 하나가 파일 하나에 반영된 상태. 없으면 아직 안 보냄. */
@@ -218,7 +225,7 @@ export interface AppConfig {
   syncMode: "demo" | "graph";
   files: {
     list: DriveFile | null;
-    /** 군포·마전 리스트. 예전 설정에는 없다(undefined → 기본 파일 LIST_GM_FILE). */
+    /** 군포·마전 리스트. 예전 설정에는 없다(undefined → 합본 LIST_GM_FILE). */
     listGm?: DriveFile | null;
     ilji: DriveFile | null;
     statement: DriveFile | null;

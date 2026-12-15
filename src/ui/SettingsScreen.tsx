@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { useDrill } from "./drill";
-import { ILJI_COLUMNS, LIST_GM_FILE, STATEMENT_AJ_FILE, type AppConfig, type DriveFile, type SiteMapping } from "../domain/types";
+import { ILJI_COLUMNS, LIST_MERGED_FILE, STATEMENT_AJ_FILE, type AppConfig, type DriveFile, type SiteMapping } from "../domain/types";
 import { hiddenInPicker, listChildren, searchDrive, siblingsOf, type DriveItem } from "../sync/graph";
 import { accessToken, redirectUri, resolveClientId } from "../sync/msal";
 import { backendEnabled, backendLogin, chooseRelay } from "../sync/backend";
 import { resetFromLists, resetSamples, saveConfig, signIn, signOut, useOneDriveFile, useSession } from "../store/session";
-import type { BookKind } from "../excel/engine";
+import { fileOf, type BookKind } from "../excel/engine";
 import { settingsAuthModel } from "../store/syncStatus";
 
 /** 빌드 번호(커밋·시각). 설정 맨 아래에 보여 이 판이 깔렸는지 확인한다. */
@@ -21,11 +21,12 @@ const FILE_LABEL: Record<BookKind, string> = {
 
 const FILE_ORDER: readonly BookKind[] = ["list", "listGm", "ilji", "statement", "statementAj"];
 
-/** 설정에 보일 파일 이름. 군포·마전 리스트는 따로 고르지 않았으면 드라이브 루트의 기본 파일. */
+/** 설정에 보일 파일 이름. 리스트는 예전 두 파일 설정이면 합본(02_NDT 리스트)을 쓴다. */
 function fileName(config: AppConfig, kind: BookKind): string {
-  if (kind === "listGm") {
-    if (config.files.listGm === undefined) return `${LIST_GM_FILE.name} (드라이브 루트, 자동)`;
-    return config.files.listGm?.name || "고르지 않음";
+  if (kind === "list" || kind === "listGm") {
+    const file = fileOf(config, kind);
+    if (file?.id === LIST_MERGED_FILE.id) return `${LIST_MERGED_FILE.name} (02_NDT 리스트)`;
+    if (kind === "listGm") return file?.name || "고르지 않음";
   }
   if (kind === "statementAj") {
     if (config.files.statementAj === undefined) return `${STATEMENT_AJ_FILE.name} (이름으로 자동 찾기)`;

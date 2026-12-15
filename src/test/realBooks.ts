@@ -9,9 +9,14 @@ import { FakeDrive } from "./fakeGraph";
 import { userCreatesMonthSheet } from "./userSheet";
 
 export const LIST_ID = "LIST-ITEM";
+/**
+ * 평택 시트 사본(fixtures/real-list.xlsx)을 담은 파일. 실제로는 합본(LIST_MERGED_FILE) 한 파일이지만
+ * 테스트는 평택·군포 사본을 따로 두므로, 사용자가 평택 리스트로 직접 고른 다른 파일로 둔다(fileOf 가 합본으로 바꾸지 않음).
+ */
+export const LIST_NAME = "PAUT NDT 리스트(평택).xlsx";
 export const ILJI_ID = "ILJI-ITEM";
 export const STMT_ID = "STMT-ITEM";
-/** 군포·마전 리스트: 실제 OneDrive 항목 ID·이름(드라이브 루트) 그대로. */
+/** 군포·마전 리스트: 합본의 실제 OneDrive 항목 ID·이름. 내용은 군포·마전 시트 사본(fixtures/real-list-gunpo-majeon.xlsx). */
 export const LIST_GM_ID = LIST_GM_FILE.id;
 export const LIST_GM_NAME = LIST_GM_FILE.name;
 /** 아전 명세서(01, .xlsx): 실제 항목 ID·이름. 내용은 실제 양식을 본뜬 사본(fixtures/real-ajeon-statement.xlsx). */
@@ -31,7 +36,7 @@ export function fixture(name: "real-list.xlsx" | "real-worklog.xlsx" | "real-sta
  */
 export function realDrive(opts: { novSheet?: boolean } = {}): FakeDrive {
   const drive = new FakeDrive();
-  drive.put(LIST_ID, "평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx", fixture("real-list.xlsx"));
+  drive.put(LIST_ID, LIST_NAME, fixture("real-list.xlsx"));
   drive.put(ILJI_ID, "PAUT 근무일지.xlsx", fixture("real-worklog.xlsx"));
   drive.put(STMT_ID, "02_PAUT 거래명세서 (지성, 드림).xlsx", fixture("real-statement.xlsx"));
   drive.put(LIST_GM_ID, LIST_GM_NAME, fixture("real-list-gunpo-majeon.xlsx"));
@@ -60,7 +65,7 @@ export function graphConfig(): AppConfig {
     clientId: "test-client",
     syncMode: "graph",
     files: {
-      list: { id: LIST_ID, name: "평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx" },
+      list: { id: LIST_ID, name: LIST_NAME },
       ilji: { id: ILJI_ID, name: "PAUT 근무일지.xlsx" },
       statement: { id: STMT_ID, name: "02_PAUT 거래명세서 (지성, 드림).xlsx" },
     },

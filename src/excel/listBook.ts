@@ -125,11 +125,13 @@ export interface ParsedSite {
   records: InspectionRecord[];
 }
 
+/** 리스트를 읽는다. 합본 파일은 평택·군포 시트가 함께 있으므로 book 쪽 시트만 읽는다(listGm: 군포·마전 PA 시트, list: 그 밖). */
 export function parseListWorkbook(files: ZipFiles, book: ListBookKind = "list"): ParsedSite[] {
   const shared = sharedStrings(files);
   const sites: ParsedSite[] = [];
   for (const info of workbookSheets(files)) {
     if (isRtSheet(info.name)) continue;
+    if ((gmSheetOf(info.name) !== null) !== (book === "listGm")) continue;
     const xml = xmlText(files, info.path);
     const cells = parseCells(xml, shared);
     const header = cellText(cells, "F", 4);

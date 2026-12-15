@@ -1,11 +1,11 @@
 /**
- * 'PAUT NDT 리스트(군포, 마전).xlsx' (드라이브 루트) — 두 번째 검사리스트 파일.
+ * 군포·마전 PA 시트(listGm). 실제로는 합본 '02_NDT 리스트/PAUT NDT 리스트.xlsx' 안의 시트들.
  * 실제 파일 복사본(fixtures/real-list-gunpo-majeon.xlsx)과 가짜 Graph 로만 시험한다(실제 OneDrive 호출 없음).
  */
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { isoToExcelSerial } from "../domain/dates";
 import type { InspectionRecord } from "../domain/types";
-import { FAIL, LIST_GM_FILE, PASS } from "../domain/types";
+import { FAIL, LIST_GM_FILE, LIST_MERGED_FILE, PASS } from "../domain/types";
 import { graphRetry } from "../sync/graph";
 import { fixture,
   graphConfig,
@@ -19,7 +19,7 @@ import { bootstrapFromSamples,
   restoreStatementOwnership,
   syncPendingDemo } from "./engine";
 import { LIST_LAYOUT, listBookOf, parseListWorkbook, writeListRow } from "./listBook";
-import { readSheet, unzipXlsx, workbookSheets, xmlText, type ZipFiles } from "./ooxml";
+import { readSheet, setXml, unzipXlsx, workbookSheets, xmlText, type ZipFiles } from "./ooxml";
 import { readPautRows } from "./statementBook";
 
 beforeAll(() => {
@@ -105,9 +105,37 @@ describe("군포·마전 리스트 파일 읽기", () => {
     expect(listBookOf({ sheetName: " 지성 브레인" })).toBe("list");
     expect(realListRecords().every((r) => listBookOf(r) === "list")).toBe(true);
     expect(realGmRecords().every((r) => listBookOf(r) === "listGm")).toBe(true);
-    // 예전 설정(listGm 칸 없음) → 드라이브 루트의 기본 파일
-    expect(fileOf(graphConfig(), "listGm")).toEqual({ id: LIST_GM_FILE.id, name: "PAUT NDT 리스트(군포, 마전).xlsx" });
+    // 예전 설정(listGm 칸 없음) → 합본
+    expect(fileOf(graphConfig(), "listGm")).toEqual({ id: LIST_GM_FILE.id, name: "PAUT NDT 리스트.xlsx" });
     expect(fileOf({ ...graphConfig(), files: { ...graphConfig().files, listGm: null } }, "listGm")).toBeNull();
+  });
+
+  it("예전 두 리스트 파일(평택, 군포·마전)을 고른 설정은 합본을 쓰고, 직접 고른 다른 파일·데모는 그대로", () => {
+    const merged = { id: LIST_MERGED_FILE.id, name: LIST_MERGED_FILE.name };
+    const withFiles = (files: Partial<ReturnType<typeof graphConfig>["files"]>) => ({ ...graphConfig(), files: { ...graphConfig().files, ...files } });
+    const oldList = { id: "OLD-PT", name: "평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx" };
+    const oldGm = { id: "73DF94A06E5230E0!sb824baa8e2754d6b9cf87409b76546b5", name: "PAUT NDT 리스트(군포, 마전).xlsx" };
+    expect(fileOf(withFiles({ list: oldList }), "list")).toEqual(merged);
+    expect(fileOf(withFiles({ listGm: oldGm }), "listGm")).toEqual(merged);
+    expect(fileOf(withFiles({ listGm: { ...oldGm, name: "PAUT NDT 리스트(군포,마전).xlsx" } }), "listGm")).toEqual(merged);
+    expect(fileOf(withFiles({ listGm: undefined }), "listGm")).toEqual(merged);
+    expect(fileOf(withFiles({ list: null }), "list")).toBeNull();
+    const mine = { id: "MINE", name: "내 리스트.xlsx" };
+    expect(fileOf(withFiles({ list: mine, listGm: mine }), "list")).toEqual(mine);
+    expect(fileOf(withFiles({ list: mine, listGm: mine }), "listGm")).toEqual(mine);
+    expect(fileOf(withFiles({ listGm: { id: "GP", name: "군포 마전 RT 사진.xlsx" } }), "listGm")).toEqual({ id: "GP", name: "군포 마전 RT 사진.xlsx" });
+  });
+
+  it("합본처럼 한 파일에 평택·군포 시트가 같이 있으면 list 는 평택 시트만, listGm 은 군포·마전 PA 시트만 읽는다", () => {
+    const files = unzipXlsx(fixture("real-list.xlsx"));
+    setXml(files, "xl/workbook.xml", xmlText(files, "xl/workbook.xml").replace('name=" 지성 브레인"', 'name=" 아전 군포 PA"'));
+    const sheetsOf = (book: "list" | "listGm") => parseListWorkbook(files, book).map((x) => x.sheetName);
+    expect(sheetsOf("listGm")).toEqual([" 아전 군포 PA"]);
+    expect(sheetsOf("list")).not.toContain(" 아전 군포 PA");
+    expect(sheetsOf("list")).toContain(" 드림 합정주공");
+    expect(sheetsOf("list").some((name) => name.endsWith(" RT"))).toBe(false);
+    expect(parseListWorkbook(unzipXlsx(fixture("real-list-gunpo-majeon.xlsx")), "list")).toEqual([]);
+    expect(parseListWorkbook(unzipXlsx(fixture("real-list.xlsx")), "listGm")).toEqual([]);
   });
 
   it("관경(L)은 값으로 쓴다: '군포산본 이원화 750A-5' 의 RIGHT(F,4) 는 '0A-5' 라서 수식이면 틀린다", () => {

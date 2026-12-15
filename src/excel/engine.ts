@@ -1,6 +1,6 @@
 import { buildBill, iljiDiameterLabel, passingRecords } from "../domain/billing";
 import type { AppConfig, DayMeta, DayStaff, DriveFile, FileSteps, InspectionRecord, ListBookKind, SyncFile, SyncStatus } from "../domain/types";
-import { LIST_BOOK_LABEL, LIST_GM_FILE, STATEMENT_AJ_FILE, SYNC_FILE_LABEL } from "../domain/types";
+import { LIST_BOOK_LABEL, LIST_GM_FILE, LIST_MERGED_FILE, STATEMENT_AJ_FILE, SYNC_FILE_LABEL } from "../domain/types";
 import { findMonthSheet, isRemovedSite, mappingFor, REMOVED_SITE_MAPPINGS } from "../domain/mapping";
 import { readDayStaff, readInspectors, readWorkLog, applyIljiDay, type IljiGroup, type WorkLogDay } from "./iljiBook";
 import { appIdRows, LIST_LAYOUT, listBookOf, listSheetOf, orderForAppend, parseListWorkbook, planLineReorder, writeListRow, type ListWrite } from "./listBook";
@@ -8,12 +8,26 @@ import { dropCalcChain, unzipXlsx, workbookSheets, zipXlsx, type ZipFiles } from
 import { expectedMonthSheetName, readLengths, writePautLines, type PautLine, type SheetOwnership } from "./statementBook";
 import { GraphError, type GraphClient } from "../sync/graph";
 
-/** 이 기기에 사본을 두는 통합 문서. 검사리스트는 두 파일(평택 list, 군포·마전 listGm). */
+/** 이 기기에 사본을 두는 통합 문서. 검사리스트는 두 묶음(평택 list, 군포·마전 listGm)이고 기본은 같은 합본 파일이다. */
 export type BookKind = SyncFile | "listGm" | "statementAj";
 
-/** 설정의 파일. 군포·마전은 예전 설정에 칸이 없으면(undefined) 드라이브 루트의 기본 파일을 쓴다. */
+const OLD_LIST_NAME = /평택에너지.*NDT 리스트/;
+const OLD_GM_LIST_NAME = /군포,?\s*마전/;
+
+/**
+ * 설정의 파일. 예전 두 리스트 파일(평택, 군포·마전)은 합본(LIST_MERGED_FILE)으로 합쳐져 없어졌으므로
+ * 그 이름이 남은 설정은 합본을 쓴다. 군포·마전 칸이 없는 예전 설정(undefined)도 합본. 직접 고른 다른 파일은 그대로.
+ */
 export function fileOf(config: AppConfig, kind: BookKind): DriveFile | null {
-  if (kind === "listGm") return config.files.listGm === undefined ? { ...LIST_GM_FILE } : config.files.listGm;
+  if (kind === "list") {
+    const picked = config.files.list;
+    return picked && OLD_LIST_NAME.test(picked.name) ? { ...LIST_MERGED_FILE } : picked;
+  }
+  if (kind === "listGm") {
+    const picked = config.files.listGm;
+    const old = picked && OLD_GM_LIST_NAME.test(picked.name) && picked.name.includes("NDT 리스트");
+    return picked === undefined || old ? { ...LIST_GM_FILE } : picked;
+  }
   if (kind === "statementAj") {
     // 예전 .xls(옛 형식)를 골라 둔 설정은 쓸 수 없으므로 기본 .xlsx 파일로 바꿔 쓴다.
     const picked = config.files.statementAj;

@@ -386,7 +386,7 @@ function replaceListRecords(book: ListBookKind, parsed: InspectionRecord[], requ
 
 /**
  * 군포·마전 리스트를 아직 받지 않았으면 OneDrive 에서 받아 현장·기록을 넣는다(동기화 때 한 번).
- * 저장된 항목 ID 로 못 찾으면 'PAUT NDT 리스트(군포, 마전).xlsx' 를 이름으로 찾는다.
+ * 저장된 항목 ID 로 못 찾으면 합본 'PAUT NDT 리스트.xlsx' 를 이름으로 찾는다.
  * 실패해도 다른 파일 동기화는 계속한다. 돌려주는 값: 실패 이유.
  */
 async function ensureListGm(client: GraphClient): Promise<string | null> {
@@ -402,8 +402,7 @@ async function ensureListGm(client: GraphClient): Promise<string | null> {
       .flatMap((x) => x.records)
       .filter((r) => !known.has(r.id));
     state.records = replaceListRecords("listGm", [...parsed, ...state.records.filter((r) => listBookOf(r) === "listGm" && r.src === "xlsx")], false);
-    let config = mergeConfig(state.config, state.config.inspectors, {}, sitesOf(state.records));
-    if (state.config.files.listGm === undefined) config = { ...config, files: { ...config.files, listGm: got.file } };
+    const config = mergeConfig(state.config, state.config.inspectors, {}, sitesOf(state.records));
     state.config = config;
     patch({ records: [...state.records], config });
     await persistRecords();
@@ -416,9 +415,13 @@ async function ensureListGm(client: GraphClient): Promise<string | null> {
   }
 }
 
-/** 파일을 저장된 ID 로 못 찾아(404) 이름으로 다시 찾았으면 새 ID 를 설정에 남긴다. 다음부터 옛 ID 를 부르지 않는다. */
+/**
+ * 실제로 연 파일을 설정에 남긴다: 404 뒤 이름으로 다시 찾은 새 ID, 예전 리스트 설정 대신 연 합본(fileOf).
+ * 다음부터 옛 ID·옛 이름을 부르지 않는다.
+ */
 export async function rememberFile(kind: BookKind, file: DriveFile): Promise<void> {
-  if (fileOf(state.config, kind)?.id === file.id) return;
+  const stored = state.config.files[kind];
+  if (stored?.id === file.id && stored.name === file.name) return;
   state.config = { ...state.config, files: { ...state.config.files, [kind]: file } };
   patch({ config: state.config });
   await persistConfig();
@@ -2125,7 +2128,7 @@ export function resetFromLists(): Promise<number> {
         if (!file?.id && !file?.name) continue;
         await client.refreshToken();
         const got = await client.withFile(file, (id) => client.download(id));
-        if (got.file.id !== file.id) await rememberFile(book, got.file);
+        await rememberFile(book, got.file);
         for (const rec of parseListWorkbook(unzipXlsx(got.value), book).flatMap((x) => x.records)) {
           if (isRemovedSite(rec.site)) continue;
           if (seen.has(rec.id)) Object.assign(rec, { id: `xlsx:${rec.sheetName}:${rec.excelRow}`, src: "xlsx" });
@@ -2576,6 +2579,7 @@ export async function mirrorAllLists(): Promise<PullCounts> {
       try {
         const res = await loadLiveList(client, state.config, site, state.records);
         if (!res.ok) continue;
+        await rememberFile(res.table.book, { id: res.table.itemId, name: res.table.fileName });
         const c = await pullFromList(res.table, site, true);
         total.added += c.added;
         total.changed += c.changed;

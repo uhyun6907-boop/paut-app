@@ -20,7 +20,7 @@ vi.stubGlobal("localStorage", {
 
 import { GraphClient, graphRetry } from "../sync/graph";
 import type { FakeDrive } from "../test/fakeGraph";
-import { LIST_GM_ID, LIST_ID, graphConfig, realDrive, realGmRecords, realListRecords } from "../test/realBooks";
+import { LIST_GM_ID, LIST_ID, LIST_NAME, graphConfig, realDrive, realGmRecords, realListRecords } from "../test/realBooks";
 import { cellText, normalizeResult, liveTarget, loadLiveList, recordPatch, type LiveTable } from "./liveList";
 import { workbookSheets } from "./ooxml";
 import { getState, liveListClient } from "../store/session";
@@ -77,7 +77,7 @@ describe("리스트 탭 · OneDrive 검사리스트 바로 보기·고치기", (
     drive.items.delete(LIST_ID);
     const gone = await loadLiveList(client(), graphConfig(), "드림 합정주공", realListRecords());
     expect(gone.ok).toBe(false);
-    if (!gone.ok) expect(gone.message).toContain("「평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx」 파일을 찾지 못했어요");
+    if (!gone.ok) expect(gone.message).toContain(`「${LIST_NAME}」 파일을 찾지 못했어요`);
     expect(writes()).toEqual([]);
   });
 
@@ -86,7 +86,7 @@ describe("리스트 탭 · OneDrive 검사리스트 바로 보기·고치기", (
     const recs = realListRecords();
     const table = await loadOk(recs.find((r) => r.src === "user")!.site, recs);
     expect(table.itemId).toBe("LIST-REUPLOADED");
-    expect(table.fileName).toBe("평택에너지(택지,브레인,합정주공) NDT 리스트.xlsx");
+    expect(table.fileName).toBe(LIST_NAME);
     expect(table.rows.length).toBeGreaterThan(0);
   });
 
